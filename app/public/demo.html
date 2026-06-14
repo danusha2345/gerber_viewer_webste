@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Демо интеграции — Gerber Viewer → калькулятор + Contact Form 7</title>
+  <style>
+    body { font: 15px/1.5 system-ui, sans-serif; margin: 0; background: #f3f5f8; color: #1c2333; }
+    .wrap { max-width: 1200px; margin: 0 auto; padding: 20px; }
+    h1 { font-size: 21px; } h2 { font-size: 16px; margin: 16px 0 8px; }
+    .panel { background: #fff; border: 1px solid #dde3ec; border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+    label { display: block; font-size: 12px; color: #5a6b86; margin-bottom: 4px; }
+    input { width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid #ccd4e0; border-radius: 7px; font: inherit; }
+    iframe { width: 100%; height: 760px; border: 1px solid #dde3ec; border-radius: 10px; background: #0e1726; }
+    .hint { color: #5a6b86; font-size: 13px; }
+    code { background: #eef1f6; padding: 1px 5px; border-radius: 4px; }
+    .ok { color: #0a7d33; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Демо интеграции: вьювер → калькулятор стоимости + Contact Form 7</h1>
+    <p class="hint">Загрузите <code>.zip</code> с Gerber/Excellon в вьювере ниже (или нажмите «Открыть пример платы»)
+      и нажмите «Рассчитать стоимость» — поля калькулятора заполнятся метриками, а архив попадёт в файловое поле
+      формы. Так это будет работать на странице WordPress; настройка — в одном вызове <code>GerberBridge.init</code>.</p>
+
+    <div class="panel">
+      <h2>Калькулятор стоимости</h2>
+      <div class="grid">
+        <div><label>Длина, мм</label><input id="calc-length" readonly /></div>
+        <div><label>Ширина, мм</label><input id="calc-width" readonly /></div>
+        <div><label>Слоёв меди</label><input id="calc-layers" readonly /></div>
+        <div><label>Мин. сверло, мм</label><input id="calc-drill" readonly /></div>
+        <div><label>Отверстий</label><input id="calc-holes" readonly /></div>
+      </div>
+      <p id="status" class="hint" style="margin-top:10px">Ожидание вьювера…</p>
+    </div>
+
+    <div class="panel">
+      <h2>Заявка (имитация Contact Form 7)</h2>
+      <form class="wpcf7-form">
+        <label>Архив Gerber (.zip)</label>
+        <input type="file" name="gerber-zip" accept=".zip" />
+        <p id="file-status" class="hint" style="margin-top:8px">Файл не прикреплён</p>
+      </form>
+    </div>
+
+    <div class="panel">
+      <h2>Вьювер</h2>
+      <iframe id="gerber-viewer" title="Gerber Viewer"></iframe>
+    </div>
+  </div>
+
+  <script src="./gerber-bridge.js"></script>
+  <script>
+    // Вьювер и эта страница — на одном домене (same-origin). origin берём из адреса страницы,
+    // поэтому демо работает где угодно (локально и на проде) без правок.
+    var ORIGIN = location.origin;
+    document.getElementById('gerber-viewer').src = './?parentOrigin=' + encodeURIComponent(ORIGIN);
+
+    GerberBridge.init({
+      viewerOrigin: ORIGIN,
+      fields: {
+        length: '#calc-length',
+        width: '#calc-width',
+        layersCount: '#calc-layers',
+        minDrill: '#calc-drill',
+        holeCount: '#calc-holes'
+      },
+      fileInput: 'form.wpcf7-form input[type="file"]',
+      round: { length: 1, width: 1, minDrill: 2 },
+      onReady: function () { document.getElementById('status').innerHTML = '<span class="ok">Вьювер готов ✓</span>'; },
+      onMetrics: function (m) { document.getElementById('status').textContent = 'Метрики получены: ' + JSON.stringify(m); },
+      onQuote: function (m, file) {
+        document.getElementById('status').innerHTML = '<span class="ok">Расчёт получен ✓</span> ' + JSON.stringify(m);
+        document.getElementById('file-status').innerHTML = file
+          ? '<span class="ok">Файл прикреплён ✓</span> ' + (file.name || 'gerber.zip') + ' (' + Math.round((file.size || 0) / 1024) + ' КБ)'
+          : 'Файл не получен';
+      }
+    });
+  </script>
+</body>
+</html>

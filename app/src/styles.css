@@ -73,6 +73,13 @@ select, input[type="text"] {
 .dropzone .big { font-size: 18px; font-weight: 600; margin: 12px 0 6px; }
 .dropzone .ico { font-size: 44px; }
 .center-wrap { display: flex; height: 100%; align-items: center; justify-content: center; padding: 24px; }
+.dz-stack { display: flex; flex-direction: column; align-items: center; }
+.sample-btn {
+  background: var(--accent); color: #fff; border: none; border-radius: 8px;
+  padding: 8px 18px; font-size: 13px; font-weight: 600; cursor: pointer; transition: filter .15s;
+}
+.sample-btn:hover:not(:disabled) { filter: brightness(1.12); }
+.sample-btn:disabled { opacity: 0.6; cursor: default; }
 
 /* ---- mapping table (grid, без наложений) ---- */
 .maplist { display: flex; flex-direction: column; }

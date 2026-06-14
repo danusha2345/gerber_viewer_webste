@@ -30,6 +30,21 @@ npx tsc --noEmit     # проверка типов
 `app/public/test-data/` — тестовые архивы (KiCad/Altium/OrCAD/… + синтетические с `expected.json`).
 В дев-режиме на дропзоне есть кнопки быстрой загрузки примеров.
 
+## Онлайн-демо и деплой
+
+Демо для заказчика: **https://gbview.danik2files.ru** (статика на homesrv, Apache + Let's Encrypt).
+- `/` — вьювер (есть кнопка «Открыть пример платы», чтобы попробовать без своих файлов).
+- `/demo.html` — демо полной воронки (вьювер в iframe + калькулятор + Contact Form 7), `gerber-bridge.js`.
+
+**Обновление демо** (build локально, на сервер только `dist/`):
+```bash
+cd app && npm run build
+rsync -az --delete dist/ homesrv:~/gbview-dist/
+ssh homesrv 'sudo rsync -a --delete ~/gbview-dist/ /var/www/gbview/ && sudo chown -R www-data:www-data /var/www/gbview'
+```
+Vhost: `/etc/apache2/sites-available/gbview{,-le-ssl}.conf`. Сертификат — `certbot --apache -d gbview.danik2files.ru`
+(авто-продление). DNS A `gbview.danik2files.ru`→188.243.241.74 (reg.ru). НЕ на сервере 5.8.18.133 — там `:443` занят VPN.
+
 ## Архитектура (`app/src/`)
 
 - **Vite + Preact + TS.** Вся тяжёлая работа — в Web Worker (`core/pcb.worker.ts`): распаковка zip,

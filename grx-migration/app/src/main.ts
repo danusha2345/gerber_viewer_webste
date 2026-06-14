@@ -4,39 +4,52 @@ import JSZip from "jszip"
 const logEl = document.getElementById("log")!
 const log = (m: string) => { logEl.textContent += m + "\n"; console.log(m) }
 
+const PROJECT = "main"
+const STEP = "main"
+
 async function main() {
   const container = document.getElementById("view") as HTMLElement
-  log("formats: " + JSON.stringify((data as any).importPlugins?.importFormatList))
+  const ip = (data as any).importPlugins
+  log("formats: " + JSON.stringify(ip?.importFormatList))
 
-  const renderer = new Renderer({ container })
+  const renderer = new Renderer({ container, attributes: { powerPreference: "high-performance", antialias: false } })
+  // ВАЖНО: создать проект и степ ДО импорта файлов и вида
+  await renderer.interface.create_project(PROJECT)
+  await renderer.interface.create_step(PROJECT, STEP)
+
   const view = document.createElement("div")
   view.style.position = "absolute"; view.style.inset = "0"; view.id = "main"
   container.appendChild(view)
-  renderer.addManagedView(view, { project: "main", step: "main" })
-  log("renderer + view created")
+  renderer.addManagedView(view, { project: PROJECT, step: STEP })
+  log("project+step+view созданы")
 
-  // детект формата по расширению (как в apps/viewer)
-  const ip = (data as any).importPlugins
-  const detect = (name: string): string => {
+  const drillExt = new Set(["txt", "drl", "xln", "nc", "drd", "exc", "tap"])
+  const skipExt = new Set(["md", "json", "pdf", "png", "jpg", "csv"])
+  const detect = (name: string): string | null => {
     const ext = name.split(".").pop()?.toLowerCase() || ""
-    for (const p in ip.importFormats) if (ip.importFormats[p].matchFile(ext)) return p
-    return ip.importFormatList[0]
+    if (skipExt.has(ext)) return null
+    if (drillExt.has(ext)) return "NC"
+    return "RS-274X" // остальное — gerber (matchFile не знает Altium-расширения .GTL/.GTS/...)
   }
 
   const zip = await JSZip.loadAsync(await (await fetch("./sample.zip")).arrayBuffer())
   const names = Object.keys(zip.files).filter((n) => !zip.files[n].dir)
-  log("files: " + names.length)
   for (const n of names) {
     const base = n.split("/").pop()!
-    const buf = await zip.files[n].async("arraybuffer")
     const fmt = detect(base)
+    if (!fmt) { log(`- ${base} пропущен`); continue }
+    const buf = await zip.files[n].async("arraybuffer")
     try {
-      const { errors } = await (renderer.interface as any)._import_file(buf, fmt, { project: "main", step: "main", layer: base })
-      log(`✓ ${base} [${fmt}] errs=${(errors||[]).length}`)
-    } catch (e) { log(`✗ ${base} [${fmt}] ${e}`) }
+      const { errors } = await (renderer.interface as any)._import_file(buf, fmt, { project: PROJECT, step: STEP, layer: base })
+      log(`OK ${base} [${fmt}] errs=${(errors || []).length}`)
+    } catch (e) { log(`ERR ${base} [${fmt}] ${e}`) }
   }
-  await (renderer.engine.interface as any).update_view_zoom_fit_artwork("main")
-  const layers = await (renderer.interface as any).read_layers_list("main")
+
+  const layers = await (renderer.interface as any).read_layers_list(PROJECT)
   log("layers: " + JSON.stringify(layers))
+  const fit = () => (renderer.engine.interface as any).update_view_zoom_fit_artwork(PROJECT)
+  await fit()
+  setTimeout(fit, 400); setTimeout(fit, 1000)  // повторный фит после ресайза вида
+  log("zoom-fit done - board should be visible")
 }
 main().catch((e) => log("FATAL " + (e?.stack || e)))

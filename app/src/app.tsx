@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import './core/boot-polyfills';
 import { PcbWorker } from './core/workerClient';
+import { postMetrics, postQuote, postReady } from './core/bridge';
+import { exportSvgToPng } from './core/exportPng';
 import type { MappingEntry } from './core/pcb.worker';
 import type { AnalyzeResult, LayerEntry } from './core/types';
 import { DropZone } from './components/DropZone';
@@ -30,6 +32,9 @@ export function App() {
   const [analysisId, setAnalysisId] = useState(0); // ++ на каждый «Применить» (новый анализ)
   const layersRef = useRef<LayerEntry[]>([]);
   layersRef.current = layers;
+
+  // сообщить родителю (WordPress), что вьювер в iframe готов принимать/слать сообщения
+  useEffect(() => { postReady(); }, []);
 
   const mapping = (ls: LayerEntry[]): MappingEntry[] =>
     ls.map((l) => ({ name: l.name, type: l.type, side: l.side, enabled: l.enabled, order: l.order }));
@@ -67,6 +72,8 @@ export function App() {
     try {
       const res = await getWorker().analyze(mapping(ls), setProgress);
       setResult(res);
+      const m = res.metrics;
+      postMetrics({ length: m.length, width: m.width, layersCount: m.layersCount, minDrill: m.minDrill, holeCount: m.holeCount }, originalFile.current?.name ?? '');
       setAnalysisId((n) => n + 1); // новый анализ → перестроить 3D-геометрию
       setPhase('viewing');
     } catch (e) {
@@ -128,23 +135,19 @@ export function App() {
 
   const onCalculate = useCallback(() => {
     if (!result || !originalFile.current) return;
-    // postMessage в родительское окно — задача #7. Пока лог для проверки полезной нагрузки.
-    const payload = {
-      type: 'gerber-viewer:quote',
-      length: result.metrics.length,
-      width: result.metrics.width,
-      layersCount: result.metrics.layersCount,
-      minDrill: result.metrics.minDrill,
-      fileName: originalFile.current.name,
-    };
-    console.log('[bridge] payload →', payload, originalFile.current);
+    const m = result.metrics;
+    // метрики → калькулятор WP + исходный .zip → Contact Form 7 (через мост postMessage)
+    postQuote(
+      { length: m.length, width: m.width, layersCount: m.layersCount, minDrill: m.minDrill, holeCount: m.holeCount },
+      originalFile.current.name,
+      originalFile.current,
+    );
   }, [result]);
 
   const onExport = useCallback(() => {
-    // базовый экспорт (высокий DPI + pHYs — задача #6)
     const svg = side === 'top' ? result?.topSvg : result?.bottomSvg;
     if (!svg) return;
-    exportPng(svg, `${fileName.replace(/\.zip$/i, '')}-${side}.png`).catch((e) => setError(String(e)));
+    exportSvgToPng(svg, `${fileName.replace(/\.zip$/i, '')}-${side}.png`).catch((e) => setError(String(e)));
   }, [result, side, fileName]);
 
   const reset = () => {
@@ -217,32 +220,4 @@ export function App() {
       )}
     </div>
   );
-}
-
-// --- базовый PNG-экспорт (растеризация SVG);高-DPI+pHYs придёт в задаче #6 ---
-async function exportPng(svg: string, filename: string, scale = 4) {
-  const m = svg.match(/viewBox="([\d.\s-]+)"/);
-  const vb = m ? m[1].split(/[\s,]+/).map(Number) : [0, 0, 1000, 1000];
-  const wmm = vb[2] / 1000, hmm = vb[3] / 1000;
-  const px = Math.max(1, Math.round(wmm * 8 * scale));
-  const py = Math.max(1, Math.round(hmm * 8 * scale));
-  const blob = new Blob([svg], { type: 'image/svg+xml' });
-  const url = URL.createObjectURL(blob);
-  try {
-    const img = new Image();
-    img.decoding = 'async';
-    await new Promise<void>((res, rej) => { img.onload = () => res(); img.onerror = () => rej(new Error('svg load')); img.src = url; });
-    const canvas = document.createElement('canvas');
-    canvas.width = px; canvas.height = py;
-    const ctx = canvas.getContext('2d')!;
-    ctx.drawImage(img, 0, 0, px, py);
-    const out: Blob = await new Promise((res) => canvas.toBlob((b) => res(b!), 'image/png'));
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(out);
-    a.download = filename;
-    a.click();
-    URL.revokeObjectURL(a.href);
-  } finally {
-    URL.revokeObjectURL(url);
-  }
 }

@@ -1,0 +1,51 @@
+// Мост iframe → родительское окно (WordPress): метрики в калькулятор стоимости и
+// исходный .zip в Contact Form 7. Ничего не уходит на сервер — только postMessage родителю.
+//
+// Протокол (viewer → parent):
+//   { type: 'gerber-viewer:ready' }                         — вьювер загрузился
+//   { type: 'gerber-viewer:metrics', metrics, fileName }    — после анализа (живое превью)
+//   { type: 'gerber-viewer:quote',   metrics, fileName, file } — по кнопке «Рассчитать стоимость»
+//                                                                (file: оригинальный File .zip)
+
+export interface QuoteMetrics {
+  /** длина X, мм */
+  length: number | null;
+  /** ширина Y, мм */
+  width: number | null;
+  /** число слоёв меди */
+  layersCount: number;
+  /** мин. диаметр отверстия, мм */
+  minDrill: number | null;
+  /** число отверстий */
+  holeCount: number;
+}
+
+const inIframe = (): boolean => {
+  try { return window.parent && window.parent !== window; } catch { return true; }
+};
+
+// origin родителя: из ?parentOrigin=, иначе из document.referrer, иначе '*' (широко, но без данных
+// сверх метрик/файла, которые юзер и так грузит). Явно заданный origin — безопаснее.
+let cachedOrigin: string | null = null;
+const parentOrigin = (): string => {
+  if (cachedOrigin) return cachedOrigin;
+  const p = new URLSearchParams(location.search).get('parentOrigin');
+  if (p) return (cachedOrigin = p);
+  try { if (document.referrer) return (cachedOrigin = new URL(document.referrer).origin); } catch { /* noop */ }
+  return (cachedOrigin = '*');
+};
+
+const send = (msg: Record<string, unknown>): void => {
+  if (!inIframe()) { console.log('[bridge] standalone (нет родителя):', msg); return; }
+  try { window.parent.postMessage(msg, parentOrigin()); }
+  catch (e) { console.warn('[bridge] postMessage не удался:', e); }
+};
+
+export const postReady = (): void => send({ type: 'gerber-viewer:ready' });
+
+export const postMetrics = (metrics: QuoteMetrics, fileName: string): void =>
+  send({ type: 'gerber-viewer:metrics', metrics, fileName });
+
+// file передаётся структурным клонированием (File/Blob клонируются) — родитель кладёт его в CF7
+export const postQuote = (metrics: QuoteMetrics, fileName: string, file: File | null): void =>
+  send({ type: 'gerber-viewer:quote', metrics, fileName, file });

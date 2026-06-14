@@ -79,7 +79,8 @@ export function Viewer3D({ plot3d, holes, viewBox, units, enabled, on2D }: Props
         const FOV = 45, tanHalf = Math.tan(((FOV * Math.PI) / 180) / 2);
         let cam: import('three').PerspectiveCamera | import('three').OrthographicCamera =
           new THREE.PerspectiveCamera(FOV, cw / ch, 0.05, diag * 40);
-        cam.position.set(mmW * 0.06, diag * 0.75, diag * 0.82);
+        // по умолчанию — вид СВЕРХУ (почти как 2D), лёгкий наклон ~10° чтобы читался объём
+        cam.position.set(0, diag * 0.85, diag * 0.15);
         let controls = new OrbitControls(cam, renderer.domElement);
         const tune = () => {
           controls.enableDamping = true; controls.dampingFactor = 0.08;

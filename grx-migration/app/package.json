@@ -1,0 +1,9 @@
+{
+  "name": "@grx/funnel",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": { "dev": "vite", "build": "vite build" },
+  "dependencies": { "@grx/engine": "workspace:*", "jszip": "^3.10.1" },
+  "devDependencies": { "vite": "^6.0.0", "typescript": "^5.6.0" }
+}

@@ -1,0 +1,56 @@
+[
+  {
+    "name": "synthetic_2layer_50x30",
+    "width_mm": 50.0,
+    "height_mm": 30.0,
+    "copper_layers": 2,
+    "min_drill_mm": 0.3,
+    "hole_count": 15,
+    "files": [
+      "synthetic_2layer_50x30-B_Cu.gbr",
+      "synthetic_2layer_50x30-B_Mask.gbr",
+      "synthetic_2layer_50x30-Edge_Cuts.gbr",
+      "synthetic_2layer_50x30-F_Cu.gbr",
+      "synthetic_2layer_50x30-F_Mask.gbr",
+      "synthetic_2layer_50x30-F_Silkscreen.gbr",
+      "synthetic_2layer_50x30.drl"
+    ],
+    "zip": "synthetic_2layer_50x30.zip"
+  },
+  {
+    "name": "synthetic_4layer_80x60",
+    "width_mm": 80.0,
+    "height_mm": 60.0,
+    "copper_layers": 4,
+    "min_drill_mm": 0.2,
+    "hole_count": 20,
+    "files": [
+      "synthetic_4layer_80x60-B_Cu.gbr",
+      "synthetic_4layer_80x60-B_Mask.gbr",
+      "synthetic_4layer_80x60-Edge_Cuts.gbr",
+      "synthetic_4layer_80x60-F_Cu.gbr",
+      "synthetic_4layer_80x60-F_Mask.gbr",
+      "synthetic_4layer_80x60-F_Silkscreen.gbr",
+      "synthetic_4layer_80x60-In1_Cu.gbr",
+      "synthetic_4layer_80x60-In2_Cu.gbr",
+      "synthetic_4layer_80x60.drl"
+    ],
+    "zip": "synthetic_4layer_80x60.zip"
+  },
+  {
+    "name": "synthetic_1layer_1inch",
+    "width_mm": 25.4,
+    "height_mm": 25.4,
+    "copper_layers": 1,
+    "min_drill_mm": 0.15,
+    "hole_count": 5,
+    "files": [
+      "synthetic_1layer_1inch-B_Mask.gbr",
+      "synthetic_1layer_1inch-Edge_Cuts.gbr",
+      "synthetic_1layer_1inch-F_Cu.gbr",
+      "synthetic_1layer_1inch-F_Mask.gbr",
+      "synthetic_1layer_1inch.drl"
+    ],
+    "zip": "synthetic_1layer_1inch.zip"
+  }
+]

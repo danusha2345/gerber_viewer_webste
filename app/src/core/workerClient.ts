@@ -1,0 +1,58 @@
+// Promise-обёртка над воркером (RPC по id) + колбэк прогресса.
+import type { AnalyzeResult } from './types';
+import type { MappingEntry, UnzipResult } from './pcb.worker';
+import type { Plot3DData } from './plot3d';
+
+type Pending = {
+  resolve: (v: unknown) => void;
+  reject: (e: Error) => void;
+  onProgress?: (msg: string) => void;
+};
+
+export class PcbWorker {
+  private worker: Worker;
+  private seq = 0;
+  private pending = new Map<number, Pending>();
+
+  constructor() {
+    this.worker = new Worker(new URL('./pcb.worker.ts', import.meta.url), { type: 'module' });
+    this.worker.onmessage = (e: MessageEvent) => {
+      const m = e.data;
+      const p = this.pending.get(m.id);
+      if (!p) return;
+      if ('progress' in m) {
+        p.onProgress?.(m.progress);
+        return;
+      }
+      this.pending.delete(m.id);
+      if (m.ok) p.resolve(m.result);
+      else p.reject(new Error(m.error));
+    };
+  }
+
+  private call<T>(msg: Record<string, unknown>, transfer: Transferable[], onProgress?: (m: string) => void): Promise<T> {
+    const id = ++this.seq;
+    return new Promise<T>((resolve, reject) => {
+      this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, onProgress });
+      this.worker.postMessage({ id, ...msg }, transfer);
+    });
+  }
+
+  /** Распаковать архив. buffer передаётся (transfer) — это КОПИЯ, оригинальный File цел. */
+  unzip(buffer: ArrayBuffer, onProgress?: (m: string) => void): Promise<UnzipResult> {
+    return this.call<UnzipResult>({ cmd: 'unzip', buffer }, [buffer], onProgress);
+  }
+
+  analyze(mapping: MappingEntry[], onProgress?: (m: string) => void): Promise<AnalyzeResult> {
+    return this.call<AnalyzeResult>({ cmd: 'analyze', mapping }, [], onProgress);
+  }
+
+  plot3d(mapping: MappingEntry[], onProgress?: (m: string) => void): Promise<Plot3DData> {
+    return this.call<Plot3DData>({ cmd: 'plot3d', mapping }, [], onProgress);
+  }
+
+  dispose() {
+    this.worker.terminate();
+    this.pending.clear();
+  }
+}

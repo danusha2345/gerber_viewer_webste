@@ -1,0 +1,11 @@
+G04 Synthetic test gerber (generated)*
+%TF.FileFunction,Legend,Top*%
+%TF.GenerationSoftware,danik,gerber-viewer-tests,1.0*%
+%FSLAX46Y46*%
+%MOMM*%
+G01*
+%ADD10C,0.150000*%
+D10*
+X8000000Y51000000D02*
+X32000000Y51000000D01*
+M02*

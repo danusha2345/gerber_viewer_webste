@@ -1,0 +1,13 @@
+# зависимости и сборка
+**/node_modules/
+**/dist/
+*.tsbuildinfo
+
+# логи / временное
+*.log
+.DS_Store
+.vite/
+
+# редакторы
+.vscode/
+.idea/

@@ -84,6 +84,17 @@ export function Viewer2D({ topSvg, bottomSvg, side, viewBox, onSide, onExport, o
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [svgText]);
 
+  // ресайз контейнера (напр. сворачивание боковой панели) → переустановить кадр,
+  // иначе при смене ширины вьюпорта плата может «пропасть» из видимой области
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const ro = new ResizeObserver(() => { if (view.current) applyView(); });
+    ro.observe(stage);
+    return () => ro.disconnect();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const onWheel = (e: WheelEvent) => {
     e.preventDefault();
     const v = view.current;

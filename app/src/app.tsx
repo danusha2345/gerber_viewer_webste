@@ -28,6 +28,7 @@ export function App() {
   const [result, setResult] = useState<AnalyzeResult | null>(null);
   const [side, setSide] = useState<'top' | 'bottom'>('top');
   const [viewMode, setViewMode] = useState<'2d' | '3d'>('2d');
+  const [sidebarOpen, setSidebarOpen] = useState(true); // свернуть панель → плата на всю ширину
   const [plot3d, setPlot3d] = useState<import('./core/plot3d').Plot3DData | null>(null);
   const [analysisId, setAnalysisId] = useState(0); // ++ на каждый «Применить» (новый анализ)
   const layersRef = useRef<LayerEntry[]>([]);
@@ -170,6 +171,10 @@ export function App() {
           <span class="badge">{fileName}</span>
           {ignored.length > 0 && <span class="badge">проигнорировано: {ignored.length}</span>}
           <span class="spacer"></span>
+          {phase === 'viewing' && (
+            <button class={sidebarOpen ? 'on' : ''} title="Свернуть/развернуть панель — плата на всю ширину"
+              onClick={() => setSidebarOpen((o) => !o)}>{sidebarOpen ? '⮜ Панель' : 'Панель ⮞'}</button>
+          )}
           {phase === 'viewing' && <button onClick={() => setPhase('mapping')}>← Маппинг</button>}
           <button onClick={reset}>Новый файл</button>
         </div>
@@ -184,7 +189,7 @@ export function App() {
       )}
 
       {hasContent && (
-        <div class="workspace">
+        <div class={`workspace${!sidebarOpen && phase === 'viewing' ? ' collapsed' : ''}`}>
           <div class="sidebar">
             {phase === 'viewing' && result && (
               <>

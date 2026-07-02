@@ -27,8 +27,9 @@ export function assembleBoard(THREE: THREENS, geom: BoardGeom): BuiltBoard {
     fr4: track(new THREE.MeshStandardMaterial({ color: COL.fr4, roughness: 0.85, metalness: 0.05, side: THREE.DoubleSide })),
     cu: track(new THREE.MeshStandardMaterial({ color: COL.cu, roughness: 0.55, metalness: 0.45, side: THREE.DoubleSide })),
     cf: track(new THREE.MeshStandardMaterial({ color: COL.cf, roughness: 0.45, metalness: 0.55, side: THREE.DoubleSide })),
-    // маска полупрозрачная → медь/дорожки под ней просвечивают (как в 2D)
-    mask: track(new THREE.MeshStandardMaterial({ color: COL.mask, roughness: 0.5, metalness: 0.05, transparent: true, opacity: 0.6, depthWrite: false, side: THREE.DoubleSide })),
+    // маска полупрозрачная → медь/дорожки под ней просвечивают; 0.78 — как у pcb-stackup:
+    // полив читается мягко, а не «вторым салатовым слоем»
+    mask: track(new THREE.MeshStandardMaterial({ color: COL.mask, roughness: 0.5, metalness: 0.05, transparent: true, opacity: 0.78, depthWrite: false, side: THREE.DoubleSide })),
     silk: track(new THREE.MeshStandardMaterial({ color: COL.silk, roughness: 0.8, metalness: 0, side: THREE.DoubleSide })),
     paste: track(new THREE.MeshStandardMaterial({ color: COL.paste, roughness: 0.6, metalness: 0.25, side: THREE.DoubleSide })),
   };

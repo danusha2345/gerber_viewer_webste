@@ -186,6 +186,9 @@ export function computeBoardGeom(opts: ComputeOpts): BoardGeom {
   };
   // отверстия как контуры (для difference из готового региона меди/золота)
   const holePolys: Contours = holes.filter((h) => h.d > 0).map((h) => cw(circle(h.x - cx, h.y - cy, (h.d / 2) * BARREL_K)));
+  // и полным радиусом сверла — для текстолита и зелёной маски (сверло пробивает всё,
+  // как в pcb-stackup; кольцо 0.95 здесь дало бы зелёный «козырёк» над дыркой)
+  const holeFull: Contours = holes.filter((h) => h.d > 0).map((h) => cw(circle(h.x - cx, h.y - cy, h.d / 2)));
   // Регион слоя ПОСЛЕДОВАТЕЛЬНО по операциям image-tree: dark→union, clear→difference СТРОГО по порядку.
   // Порядок важен: дорожка/пятак, нарисованные dark ПОСЛЕ clear-зазора (типичный bottom-полив с термо-
   // антипадами), должны остаться. Наивное union(всех dark)−union(всех clear) их стирает → инверсия
@@ -263,13 +266,13 @@ export function computeBoardGeom(opts: ComputeOpts): BoardGeom {
   // сплошной = дырявый + «пробки» (регион ∩ отверстия) — БЕЗ повторной триангуляции
   // всего региона (на тяжёлой меди это секунды). Без отверстий вариант один (holed
   // не задаём — меш виден при любом состоянии сверловки).
-  const addTwoVariants = (solidRegion: Contours, z: number, mat: MatKey, role: string) => {
+  const addTwoVariants = (solidRegion: Contours, z: number, mat: MatKey, role: string, clipHoles: Contours = holePolys) => {
     if (!solidRegion.length) return;
-    if (!holePolys.length) { addTess(solidRegion, z, mat, role, undefined, true); return; }
-    const holed = safeC(() => difference(solidRegion, holePolys), solidRegion);
+    if (!clipHoles.length) { addTess(solidRegion, z, mat, role, undefined, true); return; }
+    const holed = safeC(() => difference(solidRegion, clipHoles), solidRegion);
     const holedPos = tessPositions(holed, z, true);
     if (holedPos) parts.push({ role, holed: true, mat, positions: holedPos });
-    const caps = safeC(() => intersection(solidRegion, holePolys), []);
+    const caps = safeC(() => intersection(solidRegion, clipHoles), []);
     const capsPos = tessPositions(caps, z, true);
     let solidPos: Float32Array | null = null;
     if (holedPos && capsPos) {
@@ -332,9 +335,7 @@ export function computeBoardGeom(opts: ComputeOpts): BoardGeom {
   const withBase = !scope || scope === 'base';
   if (withBase) onProgress?.('3D: текстолит…');
   const plate = (withHoles: boolean): Float32Array => {
-    const contours: Contours = withHoles
-      ? [rectCCW(), ...holes.filter((h) => h.d > 0).map((h) => cw(circle(h.x - cx, h.y - cy, h.d / 2)))]
-      : [rectCCW()];
+    const contours: Contours = withHoles ? [rectCCW(), ...holeFull] : [rectCCW()];
     const tris = triangulate(contours, 0) ?? tessellate(contours);
     let wallEdges = 0;
     for (const c of contours) wallEdges += c.length / 2;
@@ -399,11 +400,12 @@ export function computeBoardGeom(opts: ComputeOpts): BoardGeom {
       const cfSolid = cuSolid.length ? safeC(() => intersection(maskOpen, cuSolid), []) : [];
       addTwoVariants(cfSolid, z(0.022), 'cf', 'mask' + sd);
     }
-    // зелёная маска = bbox МИНУС окна (полигональное вычитание)
+    // зелёная маска = bbox МИНУС окна (полигональное вычитание); сверловка пробивает
+    // и маску (как в pcb-stackup) — иначе tented-vias выглядят зелёными «затычками»
     if (mask) {
       const rectPoly: Contours = [rectCCW()];
       const green = maskOpen.length ? safeC(() => difference(rectPoly, maskOpen), rectPoly) : rectPoly;
-      addTess(green, z(0.034), 'mask', 'mask' + sd, undefined, true);
+      addTwoVariants(green, z(0.034), 'mask', 'mask' + sd, holeFull);
     }
     // паста/шелк РАЗРЕЖЕНЫ (не покрывают отверстия) → holeCW НЕ добавляем: иначе одинокий
     // контур отверстия по правилу NONZERO сам становится залитым диском (паста в отверстиях!).

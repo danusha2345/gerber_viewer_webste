@@ -30,7 +30,14 @@ export interface BoardGeom {
   thickness: number;
   mmW: number;
   mmH: number;
+  /** регион меди (только при scope='copper*') — для mask-задачи той же стороны */
+  cuSolid?: Contours;
 }
+
+/** Область счёта для параллельных задач (см. doBuild3d в pcb.worker.ts):
+ *  base — текстолит+стволы; copperX/maskX — медь или маска+шелк+паста стороны X.
+ *  Без scope считается всё (фолбэк и Node-тесты). */
+export type GeomScope = 'base' | 'copperTop' | 'copperBottom' | 'maskTop' | 'maskBottom';
 
 export interface ComputeOpts {
   data: Plot3DData;
@@ -38,9 +45,11 @@ export interface ComputeOpts {
   viewBox: [number, number, number, number] | null;
   units: 'mm' | 'in';
   thickness: number;
-  /** только одна сторона, без текстолита/стволов — для параллельного счёта сторон
-   *  в под-воркерах (см. doBuild3d в pcb.worker.ts) */
-  only?: 'top' | 'bottom';
+  scope?: GeomScope;
+  /** регион меди стороны — вход mask-задачи (золото = окна маски ∩ медь) */
+  cuSolid?: Contours;
+  /** copper-задача: регион меди готов (ещё ДО его тесселяции) — отдать mask-задаче */
+  onCuSolid?: (c: Contours) => void;
   onProgress?: (msg: string) => void;
 }
 
@@ -52,7 +61,7 @@ const circleSegs = (r: number): number =>
   r > CHORD ? Math.max(16, Math.min(256, Math.ceil(Math.PI / Math.acos(1 - CHORD / r)))) : 16;
 
 export function computeBoardGeom(opts: ComputeOpts): BoardGeom {
-  const { data, holes, viewBox, units, thickness, only, onProgress } = opts;
+  const { data, holes, viewBox, units, thickness, scope, onProgress } = opts;
   const boardK = units === 'in' ? 25.4 : 1;
   const vb = viewBox ?? [0, 0, 100000, 80000];
   const cx = ((vb[0] + vb[2] / 2) / 1000) * boardK;
@@ -315,7 +324,8 @@ export function computeBoardGeom(opts: ComputeOpts): BoardGeom {
   // === текстолит: пластина (bbox) со сквозными отверстиями ===
   // Грани — wasm-триангуляция (ExtrudeGeometry уходил в earcut на ~10 секунд при тысячах
   // отверстий), стенки (борта платы и цилиндры отверстий) — квады по рёбрам контуров.
-  if (!only) onProgress?.('3D: текстолит…');
+  const withBase = !scope || scope === 'base';
+  if (withBase) onProgress?.('3D: текстолит…');
   const plate = (withHoles: boolean): Float32Array => {
     const contours: Contours = withHoles
       ? [rectCCW(), ...holes.filter((h) => h.d > 0).map((h) => cw(circle(h.x - cx, h.y - cy, h.d / 2)))]
@@ -351,7 +361,7 @@ export function computeBoardGeom(opts: ComputeOpts): BoardGeom {
     }
     return o === pos.length ? pos : pos.slice(0, o);
   };
-  if (!only) {
+  if (withBase) {
     parts.push({ role: 'base', mat: 'fr4', positions: plate(true) }); // с отверстиями — сверловка вкл
     parts.push({ role: 'baseSolid', mat: 'fr4', positions: plate(false) }); // сплошная — сверловка выкл
   }
@@ -359,20 +369,27 @@ export function computeBoardGeom(opts: ComputeOpts): BoardGeom {
   // === слои сверху/снизу. Стек (снаружи внутрь): паста → шелк → маска(зелёная, КРОМЕ окон)
   //     → открытая медь ENIG(золото, в окнах) → медь(под маской) → FR4. Всё со сквозными отверстиями.
   // Каждый слой рисуется ТОЛЬКО если его данные есть (выключение слоя его убирает).
-  const buildSide = (sign: 1 | -1, copper: PlotObj[] | null, mask: PlotObj[] | null, silk: PlotObj[] | null, paste: PlotObj[] | null) => {
+  // Медь и маска разнесены в ОТДЕЛЬНЫЕ функции: в параллельном режиме это независимые
+  // задачи в разных под-воркерах, связанные только регионом меди (для золота).
+  const copperSide = (sign: 1 | -1, copper: PlotObj[] | null): Contours => {
     const z = (o: number) => sign * (T / 2 + o);
     const sd = sign === 1 ? 'Top' : 'Bottom';
-    const sdRu = sign === 1 ? 'верх' : 'низ';
-    const maskOpen = mask ? layerRegion(mask) : []; // окна маски
     // медь = регион слоя (последовательно dark/clear); union считаем ОДИН раз (это самая
     // дорогая операция), отверстия — дешёвый difference от готовой базы. Два варианта:
     // holed (с дырами, сверловка вкл) и solid (сплошной, выкл).
-    onProgress?.(`3D: медь (${sdRu})…`);
+    onProgress?.(`3D: медь (${sign === 1 ? 'верх' : 'низ'})…`);
     const cuSolid = copper ? layerRegion(copper) : [];
+    opts.onCuSolid?.(cuSolid); // mask-задача может начинать золото уже сейчас
     if (copper) addTwoVariants(cuSolid, z(0.012), 'cu', 'copper' + sd);
+    return cuSolid;
+  };
+  const maskSide = (sign: 1 | -1, mask: PlotObj[] | null, silk: PlotObj[] | null, paste: PlotObj[] | null, cuSolid: Contours) => {
+    const z = (o: number) => sign * (T / 2 + o);
+    const sd = sign === 1 ? 'Top' : 'Bottom';
+    onProgress?.(`3D: маска (${sign === 1 ? 'верх' : 'низ'})…`);
+    const maskOpen = mask ? layerRegion(mask) : []; // окна маски
     // золото ENIG = открытая медь = ПЕРЕСЕЧЕНИЕ окна маски и МЕДИ (НЕ всё окно: над подложкой, где меди
     // нет — напр. кольцо вокруг репера/пятака, — золота быть не должно, там видна подложка).
-    onProgress?.(`3D: маска (${sdRu})…`);
     if (mask && maskOpen.length) {
       const cfSolid = cuSolid.length ? safeC(() => intersection(maskOpen, cuSolid), []) : [];
       addTwoVariants(cfSolid, z(0.022), 'cf', 'mask' + sd);
@@ -392,11 +409,20 @@ export function computeBoardGeom(opts: ComputeOpts): BoardGeom {
     }
     if (paste) addTess(fillContours(paste), z(0.062), 'paste', 'paste' + sd);
   };
-  if (only !== 'bottom') buildSide(1, data.copperTop, data.maskTop, data.silkTop, data.pasteTop);
-  if (only !== 'top') buildSide(-1, data.copperBottom, data.maskBottom, data.silkBottom, data.pasteBottom);
+
+  let cuOut: Contours | undefined;
+  if (!scope) {
+    const cuTop = copperSide(1, data.copperTop);
+    maskSide(1, data.maskTop, data.silkTop, data.pasteTop, cuTop);
+    const cuBottom = copperSide(-1, data.copperBottom);
+    maskSide(-1, data.maskBottom, data.silkBottom, data.pasteBottom, cuBottom);
+  } else if (scope === 'copperTop') cuOut = copperSide(1, data.copperTop);
+  else if (scope === 'copperBottom') cuOut = copperSide(-1, data.copperBottom);
+  else if (scope === 'maskTop') maskSide(1, data.maskTop, data.silkTop, data.pasteTop, opts.cuSolid ?? []);
+  else if (scope === 'maskBottom') maskSide(-1, data.maskBottom, data.silkBottom, data.pasteBottom, opts.cuSolid ?? []);
 
   // === медные стволы (металлизация) во всех отверстиях ===
   const barrels = holes.filter((h) => h.d > 0).map((h) => ({ x: h.x - cx, y: h.y - cy, r: (h.d / 2) * BARREL_K }));
 
-  return { parts, barrels, thickness: T, mmW, mmH };
+  return { parts, barrels, thickness: T, mmW, mmH, cuSolid: cuOut };
 }

@@ -6,7 +6,9 @@ import JSZip from 'jszip';
 import { analyzeBoard, classifyFiles } from './analysis';
 import { plotLayer, type Plot3DData } from './plot3d';
 import { computeBoardGeom, type BoardGeom, type GeomPart } from './boardGeom';
-import { initClip } from './clip';
+import { initClip, type Contours } from './clip';
+import { cacheGet, cachePut, geomCacheKey } from './geomCache';
+import type { GeomTaskParams } from './geomTask.worker';
 import type { MappingEntry, UnzipLayer } from './analysis';
 import type { AnalyzeResult, Detection, LayerSide, LayerType } from './types';
 
@@ -62,68 +64,107 @@ async function doAnalyze(mapping: MappingEntry[], id: number): Promise<AnalyzeRe
   return analyzeBoard(FILES, DET, mapping, (msg) => post({ id, progress: msg }));
 }
 
-// Плоттинг слоёв + вычисление 3D-геометрии ЦЕЛИКОМ в воркере: булевы операции и
-// триангуляция на тяжёлых платах занимают десятки секунд — на главном потоке это
-// морозило вкладку. Наружу уходят transferable Float32Array (см. boardGeom.ts).
+type SideTexts = { copper?: string; mask?: string; silk?: string; paste?: string };
+type BoardTexts = { top: SideTexts; bottom: SideTexts };
+type GeomCommon = {
+  holes: { x: number; y: number; d: number }[];
+  viewBox: [number, number, number, number] | null;
+  units: 'mm' | 'in';
+  thickness: number;
+};
+
+const emptyTrees = (units: 'mm' | 'in'): Plot3DData => ({
+  copperTop: null, copperBottom: null, maskTop: null, maskBottom: null,
+  silkTop: null, silkBottom: null, pasteTop: null, pasteBottom: null,
+  outline: null, units,
+});
+
+// 4 параллельные задачи (2 стороны × медь/маска+шелк+паста) в под-воркерах; каждая сама
+// плоттит свои слои. Медная задача шлёт cuSolid масочной той же стороны (для золота).
+// Текстолит/стволы считаются здесь. Ускорение до ~3-4× на тяжёлых платах.
+async function buildParallel(texts: BoardTexts, common: GeomCommon, clipReady: Promise<void>, onProgress: (m: string) => void): Promise<BoardGeom> {
+  const workers: Worker[] = [];
+  try {
+    const maskW: Partial<Record<'top' | 'bottom', Worker>> = {};
+    const tasks: Promise<GeomPart[]>[] = [];
+    const spawn = (part: 'copper' | 'mask', side: 'top' | 'bottom') => new Promise<GeomPart[]>((resolve, reject) => {
+      const w = new Worker(new URL('./geomTask.worker.ts', import.meta.url), { type: 'module' });
+      workers.push(w);
+      if (part === 'mask') maskW[side] = w;
+      w.onmessage = (ev: MessageEvent<{ progress?: string; cuSolid?: Contours; ok?: boolean; parts?: GeomPart[]; error?: string }>) => {
+        const m = ev.data;
+        if (m.progress != null) { onProgress(m.progress); return; }
+        if (m.cuSolid) { maskW[side]?.postMessage({ cuSolid: m.cuSolid }); return; }
+        if (m.ok) resolve(m.parts ?? []);
+        else reject(new Error(m.error ?? 'geomTask error'));
+      };
+      w.onerror = (ev: ErrorEvent) => reject(new Error(ev.message || 'geomTask worker error'));
+      w.postMessage({ part, side, texts: texts[side], ...common } satisfies GeomTaskParams);
+    });
+    for (const side of ['top', 'bottom'] as const) {
+      const t = texts[side];
+      // масочную задачу создаём ПЕРВОЙ: к приходу cuSolid от меди она уже в maskW
+      if (t.mask != null || t.silk != null || t.paste != null) tasks.push(spawn('mask', side));
+      if (t.copper != null) tasks.push(spawn('copper', side));
+      else maskW[side]?.postMessage({ cuSolid: [] }); // меди нет — золото пустое
+    }
+    const partsArr = await Promise.all(tasks);
+    await clipReady;
+    const base = computeBoardGeom({ data: emptyTrees(common.units), scope: 'base', ...common, onProgress });
+    return { ...base, parts: [...base.parts, ...partsArr.flat()] };
+  } finally {
+    workers.forEach((w) => w.terminate()); // и по успеху, и по сбою (иначе mask-задача ждёт cuSolid вечно)
+  }
+}
+
+// фолбэк (вложенные воркеры недоступны / задача упала): плоттинг и геометрия целиком здесь
+async function buildLocal(texts: BoardTexts, common: GeomCommon, clipReady: Promise<void>, onProgress: (m: string) => void): Promise<BoardGeom> {
+  onProgress('Плоттинг слоёв…');
+  const plot = (text?: string) => (text != null ? plotLayer(text, 'gerber').catch(() => null) : Promise.resolve(null));
+  const [copperTop, copperBottom, maskTop, maskBottom, silkTop, silkBottom, pasteTop, pasteBottom] = await Promise.all([
+    plot(texts.top.copper), plot(texts.bottom.copper), plot(texts.top.mask), plot(texts.bottom.mask),
+    plot(texts.top.silk), plot(texts.bottom.silk), plot(texts.top.paste), plot(texts.bottom.paste),
+  ]);
+  await clipReady;
+  const data: Plot3DData = { ...emptyTrees(common.units), copperTop, copperBottom, maskTop, maskBottom, silkTop, silkBottom, pasteTop, pasteBottom };
+  return computeBoardGeom({ data, ...common, onProgress });
+}
+
+// Вычисление 3D-геометрии: кэш IndexedDB → параллельные задачи → локальный фолбэк.
+// Всё вне главного потока; наружу уходят transferable Float32Array (см. boardGeom.ts).
 async function doBuild3d(p: Build3DParams, id: number): Promise<{ result: BoardGeom; transfer: Transferable[] }> {
   const { mapping, holes, viewBox, units } = p;
-  post({ id, progress: 'Плоттинг слоёв…' });
-  const clipReady = initClip(); // wasm Clipper2 грузится параллельно с плоттингом
-  // плоттим ВСЕ слои по типу/стороне (без учёта видимости) — toggle потом только скрывает меши
+  const onProgress = (msg: string) => post({ id, progress: msg });
+  // тексты ВСЕХ слоёв по типу/стороне (без учёта видимости) — toggle потом только скрывает меши
   const find = (type: LayerType, side: LayerSide) =>
     mapping.find((m) => m.type === type && m.side === side && FILES[m.name] != null)?.name;
-  const plot = async (name: string | undefined) =>
-    name ? plotLayer(FILES[name], 'gerber').catch(() => null) : null;
+  const text = (name: string | undefined): string | undefined => (name != null ? FILES[name] : undefined);
+  const sideTexts = (side: LayerSide): SideTexts => ({
+    copper: text(find('copper', side)),
+    mask: text(find('soldermask', side)),
+    silk: text(find('silkscreen', side)),
+    paste: text(find('solderpaste', side)),
+  });
+  const texts: BoardTexts = { top: sideTexts('top'), bottom: sideTexts('bottom') };
 
-  const [copperTop, copperBottom, maskTop, maskBottom, silkTop, silkBottom, pasteTop, pasteBottom, outline] = await Promise.all([
-    plot(find('copper', 'top')),
-    plot(find('copper', 'bottom')),
-    plot(find('soldermask', 'top')),
-    plot(find('soldermask', 'bottom')),
-    plot(find('silkscreen', 'top')),
-    plot(find('silkscreen', 'bottom')),
-    plot(find('solderpaste', 'top')),
-    plot(find('solderpaste', 'bottom')),
-    plot(mapping.find((m) => m.type === 'outline' && FILES[m.name] != null)?.name),
-  ]);
-  const data: Plot3DData = { copperTop, copperBottom, maskTop, maskBottom, silkTop, silkBottom, pasteTop, pasteBottom, outline, units };
-
-  await clipReady;
   const boardK = units === 'in' ? 25.4 : 1;
   const vb = viewBox ?? [0, 0, 100000, 80000];
   const mmW = (vb[2] / 1000) * boardK || 100;
   const mmH = (vb[3] / 1000) * boardK || 80;
   const thickness = Math.max(0.8, Math.min(mmW, mmH) * 0.016);
-  const onProgress = (msg: string) => post({ id, progress: msg });
+  const common: GeomCommon = { holes, viewBox, units, thickness };
 
-  // верх и низ считаются ПАРАЛЛЕЛЬНО в двух под-воркерах (~2× на тяжёлых платах);
-  // текстолит/стволы — здесь. Если вложенные воркеры недоступны/упали — локальный счёт.
-  let geom: BoardGeom;
-  try {
-    const spawnSide = (only: 'top' | 'bottom') => new Promise<GeomPart[]>((resolve, reject) => {
-      const w = new Worker(new URL('./geomSide.worker.ts', import.meta.url), { type: 'module' });
-      w.onmessage = (ev: MessageEvent<{ progress?: string; ok?: boolean; parts?: GeomPart[]; error?: string }>) => {
-        const m = ev.data;
-        if (m.progress != null) { onProgress(m.progress); return; }
-        w.terminate();
-        if (m.ok) resolve(m.parts ?? []);
-        else reject(new Error(m.error ?? 'geomSide error'));
-      };
-      w.onerror = (ev: ErrorEvent) => { w.terminate(); reject(new Error(ev.message || 'geomSide worker error')); };
-      const sided: Plot3DData = only === 'top'
-        ? { ...data, copperBottom: null, maskBottom: null, silkBottom: null, pasteBottom: null }
-        : { ...data, copperTop: null, maskTop: null, silkTop: null, pasteTop: null };
-      w.postMessage({ data: sided, holes, viewBox, units, thickness, only });
-    });
-    const [top, bottom] = await Promise.all([spawnSide('top'), spawnSide('bottom')]);
-    const base = computeBoardGeom({
-      data: { ...data, copperTop: null, copperBottom: null, maskTop: null, maskBottom: null, silkTop: null, silkBottom: null, pasteTop: null, pasteBottom: null },
-      holes, viewBox, units, thickness, onProgress,
-    });
-    geom = { ...base, parts: [...base.parts, ...top, ...bottom] };
-  } catch {
-    geom = computeBoardGeom({ data, holes, viewBox, units, thickness, onProgress });
+  // кэш готовой геометрии: та же плата (тексты слоёв + отверстия + габариты) — мгновенно
+  const cacheKey = await geomCacheKey([texts, holes, viewBox, units, thickness]);
+  if (cacheKey) {
+    const cached = await cacheGet(cacheKey);
+    if (cached) return { result: cached, transfer: cached.parts.map((pt) => pt.positions.buffer as Transferable) };
   }
+
+  const clipReady = initClip(); // wasm Clipper2 грузится параллельно с плоттингом
+  const geom = await buildParallel(texts, common, clipReady, onProgress)
+    .catch(() => buildLocal(texts, common, clipReady, onProgress));
+  if (cacheKey) await cachePut(cacheKey, geom); // клон происходит при put() — ДО передачи буферов
   return { result: geom, transfer: geom.parts.map((pt) => pt.positions.buffer as Transferable) };
 }
 

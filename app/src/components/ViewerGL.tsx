@@ -1,0 +1,323 @@
+import { useEffect, useRef, useState } from 'preact/hooks';
+import type { BoardGeom } from '../core/boardGeom';
+import { assembleBoard, type BuiltBoard } from '../core/buildBoard';
+
+/** начальный кадр 2D (продолжение вида SVG-вьювера): смещение центра от центра платы
+ *  в мм (y вверх) + высота кадра в мм */
+export interface InitView2D { dx: number; dy: number; hMM: number; }
+
+interface Props {
+  /** готовая геометрия из воркера (null → ещё считается, показываем progress) */
+  geom: BoardGeom | null;
+  /** текст прогресса фоновой сборки геометрии */
+  progress: string;
+  /** видимость слоёв по ролям (copperTop/maskTop/...) — toggle без пересборки */
+  enabled: Record<string, boolean>;
+  /** 2d — ортографический вид сверху/снизу той же сцены (резко на любом зуме, без перерисовок) */
+  mode: '2d' | '3d';
+  side: 'top' | 'bottom';
+  initView2d?: InitView2D | null;
+  onMode: (m: '2d' | '3d') => void;
+  onSide: (s: 'top' | 'bottom') => void;
+  onExport: () => void;
+}
+
+const BG: Record<string, number> = { graphite: 0x0e1726, white: 0xf2f4f8, gray: 0x808691, black: 0x000000 };
+
+interface GlApi {
+  setBg: (c: number) => void;
+  setProj: (m: 'persp' | 'ortho') => void;
+  setMode: (mode: '2d' | '3d', side: 'top' | 'bottom') => void;
+  zoomBy: (f: number) => void;
+  fit: () => void;
+  invalidate: () => void;
+}
+
+// ЕДИНЫЙ WebGL-вьювер (как у JLCPCB): одна сцена из векторной геометрии платы (boardGeom),
+// два режима камеры. 3D — орбита (ЛКМ вращ., колесо зум, ПКМ сдвиг), перспектива/орто.
+// 2D — ортокамера строго сверху/снизу, вращение выключено, ЛКМ = панорама, зум к курсору:
+// пан/зум меняют ТОЛЬКО матрицу камеры → 60 fps, идеальная резкость на любом масштабе,
+// ноль перерисовок геометрии (в отличие от SVG, где смена viewBox перерисовывала всё).
+// Кадры рисуются ПО ТРЕБОВАНИЮ (движение камеры/смена фона/слоёв) — без нагрузки в простое.
+export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMode, onSide, onExport }: Props) {
+  const mountRef = useRef<HTMLDivElement>(null);
+  const apiRef = useRef<GlApi | null>(null);
+  const builtRef = useRef<BuiltBoard | null>(null);
+  const enabledRef = useRef(enabled);
+  enabledRef.current = enabled;
+  const modeRef = useRef({ mode, side });
+  modeRef.current = { mode, side };
+  const initViewRef = useRef(initView2d); // только для ПЕРВОГО входа в 2D (продолжение SVG-вида)
+  // сохранённые виды per-режим (переключение 2D↔3D не теряет камеру)
+  const cam3d = useRef<{ pos: [number, number, number]; tgt: [number, number, number]; zoom: number } | null>(null);
+  const cam2d = useRef<{ tgt: [number, number, number]; zoom: number } | null>(null);
+  const [status, setStatus] = useState('Построение 3D…');
+  const [bg, setBg] = useState<keyof typeof BG>('graphite');
+  const [proj, setProj] = useState<'persp' | 'ortho'>('persp');
+
+  useEffect(() => { apiRef.current?.setBg(BG[bg]); }, [bg]);
+  useEffect(() => { if (mode === '3d') apiRef.current?.setProj(proj); }, [proj]);
+  useEffect(() => { apiRef.current?.setMode(mode, side); }, [mode, side]);
+  // toggle видимости слоёв — мгновенно, без пересборки сцены
+  useEffect(() => { builtRef.current?.setVisible(enabled); apiRef.current?.invalidate(); }, [enabled]);
+
+  useEffect(() => {
+    if (!geom) return;
+    let cancelled = false;
+    let cleanup = () => {};
+    (async () => {
+      const mount = mountRef.current;
+      if (!mount) return;
+      try {
+        const THREE = await import('three');
+        const { OrbitControls } = await import('three/addons/controls/OrbitControls.js');
+        if (cancelled) return;
+
+        const mmW = geom.mmW || 100;
+        const mmH = geom.mmH || 80;
+        const diag = Math.hypot(mmW, mmH) || 100;
+        const thickness = geom.thickness;
+
+        const built = assembleBoard(THREE, geom);
+        if (cancelled) { built.dispose(); return; }
+        builtRef.current = built;
+        built.setVisible(enabledRef.current); // начальная видимость
+
+        let cw = mount.clientWidth || 800, ch = mount.clientHeight || 600;
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(BG[bg]);
+        scene.add(built.group);
+        // свет «от глаз» (headlight): следует за камерой → одинаковое освещение при вращении,
+        // без «бегающего» блеска. Плюс яркий ambient, чтобы плата не была тёмной.
+        scene.add(new THREE.AmbientLight(0xffffff, 1.7));
+        const head = new THREE.DirectionalLight(0xffffff, 1.25);
+        const headTarget = new THREE.Object3D();
+        scene.add(head); scene.add(headTarget);
+        head.target = headTarget;
+
+        // logarithmicDepthBuffer убирает z-fighting между близкими плоскими слоями (мерцание)
+        const renderer = new THREE.WebGLRenderer({ antialias: true, logarithmicDepthBuffer: true });
+        const dpr = Math.min(devicePixelRatio || 1, 2);
+        renderer.setPixelRatio(dpr); renderer.setSize(cw, ch);
+        mount.appendChild(renderer.domElement);
+
+        // рендер по требованию: кадр рисуется только когда что-то изменилось
+        let needs = true;
+        const invalidate = () => { needs = true; };
+
+        const FOV = 45, tanHalf = Math.tan(((FOV * Math.PI) / 180) / 2);
+        // половина высоты орто-кадра 2D при zoom=1 — плата вписана с полем 5%
+        const fitHalfH = () => Math.max(mmH, mmW / (cw / ch)) * 0.525;
+
+        let cam: import('three').PerspectiveCamera | import('three').OrthographicCamera =
+          new THREE.PerspectiveCamera(FOV, cw / ch, 0.05, diag * 40);
+        let controls = new OrbitControls(cam, renderer.domElement);
+        let curMode: '2d' | '3d' = '3d';
+
+        const tune3d = () => {
+          controls.enableRotate = true; controls.zoomToCursor = false;
+          controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
+          controls.enableDamping = true; controls.dampingFactor = 0.08;
+          controls.minDistance = Math.max(thickness * 1.5, diag * 0.015);
+          controls.maxDistance = diag * 12; controls.minZoom = 0.15; controls.maxZoom = 600;
+        };
+        // 2D: без вращения, ЛКМ = панорама, зум к курсору, масштаб без «дна» и «потолка» в разумных пределах
+        const tune2d = () => {
+          controls.enableRotate = false; controls.zoomToCursor = true;
+          controls.mouseButtons = { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
+          controls.enableDamping = true; controls.dampingFactor = 0.08;
+          controls.minZoom = 0.15; controls.maxZoom = 20000;
+        };
+
+        const saveCam = () => {
+          if (curMode === '3d') {
+            cam3d.current = {
+              pos: [cam.position.x, cam.position.y, cam.position.z],
+              tgt: [controls.target.x, controls.target.y, controls.target.z],
+              zoom: cam.zoom ?? 1,
+            };
+          } else {
+            cam2d.current = { tgt: [controls.target.x, controls.target.y, controls.target.z], zoom: cam.zoom ?? 1 };
+          }
+        };
+
+        const swapControls = (nextCam: typeof cam) => {
+          controls.removeEventListener('change', saveCam);
+          controls.removeEventListener('change', invalidate);
+          controls.dispose();
+          cam = nextCam;
+          controls = new OrbitControls(cam, renderer.domElement);
+          controls.addEventListener('change', saveCam);
+          controls.addEventListener('change', invalidate);
+        };
+
+        // перспектива/орто в 3D-режиме (сохранением точки взгляда)
+        const swapProj = (m: 'persp' | 'ortho') => {
+          if (curMode !== '3d') return;
+          const pos = cam.position.clone(), target = controls.target.clone();
+          const dist = pos.distanceTo(target), aspect = cw / ch;
+          let next: typeof cam;
+          if (m === 'ortho') {
+            const hh = dist * tanHalf;
+            next = new THREE.OrthographicCamera(-hh * aspect, hh * aspect, hh, -hh, -diag * 40, diag * 40);
+          } else next = new THREE.PerspectiveCamera(FOV, aspect, 0.05, diag * 40);
+          next.position.copy(pos); next.updateProjectionMatrix();
+          swapControls(next); tune3d();
+          controls.target.copy(target); controls.update();
+          invalidate();
+        };
+
+        // переключение режима камеры 2D↔3D / смена стороны в 2D
+        const setMode = (m: '2d' | '3d', sd: 'top' | 'bottom') => {
+          const aspect = cw / ch;
+          if (m === '3d') {
+            if (curMode === '3d') return;
+            curMode = '3d';
+            const next = new THREE.PerspectiveCamera(FOV, aspect, 0.05, diag * 40);
+            // по умолчанию — вид СВЕРХУ (почти как 2D), лёгкий наклон ~10° чтобы читался объём
+            if (cam3d.current) { next.position.set(...cam3d.current.pos); next.zoom = cam3d.current.zoom; }
+            else next.position.set(0, diag * 0.85, diag * 0.15);
+            next.updateProjectionMatrix();
+            swapControls(next); tune3d();
+            if (cam3d.current) controls.target.set(...cam3d.current.tgt);
+            setProj('persp');
+            controls.update(); invalidate();
+            return;
+          }
+          // 2D: ортокамера строго сверху (низ — снизу, зеркальность вида получается сама собой)
+          const wasMode = curMode;
+          curMode = '2d';
+          const hh = fitHalfH();
+          const next = new THREE.OrthographicCamera(-hh * aspect, hh * aspect, hh, -hh, -diag * 40, diag * 40);
+          next.up.set(0, 0, -1); // «север» экрана = дальний край платы (y платы вверх)
+          let tgt = new THREE.Vector3(0, 0, 0);
+          let zoom = 1;
+          if (wasMode === '2d' || cam2d.current) {
+            // тот же кадр (смена стороны/возврат из 3D): цель и зум сохраняются
+            if (cam2d.current) { tgt = new THREE.Vector3(...cam2d.current.tgt); zoom = cam2d.current.zoom; }
+          } else if (initViewRef.current) {
+            // первый вход: продолжить кадр SVG-вьювера (без скачка вида при подмене)
+            const iv = initViewRef.current;
+            tgt = new THREE.Vector3(iv.dx, 0, -iv.dy); // мм платы (y вверх) → мир (group повёрнут на -90° по X)
+            zoom = Math.max(0.15, Math.min(20000, (hh * 2) / Math.max(iv.hMM, 0.01)));
+          }
+          initViewRef.current = null;
+          tgt.y = 0;
+          next.position.set(tgt.x, sd === 'top' ? diag : -diag, tgt.z);
+          next.zoom = zoom; next.updateProjectionMatrix();
+          swapControls(next); tune2d();
+          controls.target.copy(tgt);
+          controls.update(); saveCam(); invalidate();
+        };
+
+        const zoomBy = (f: number) => {
+          cam.zoom = Math.max(controls.minZoom, Math.min(controls.maxZoom, cam.zoom * f));
+          cam.updateProjectionMatrix(); saveCam(); invalidate();
+        };
+        const fit = () => {
+          if (curMode === '2d') {
+            controls.target.set(0, 0, 0);
+            cam.position.set(0, modeRef.current.side === 'top' ? diag : -diag, 0);
+            cam.zoom = 1; cam.updateProjectionMatrix();
+          } else {
+            controls.target.set(0, 0, 0);
+            cam.position.set(0, diag * 0.85, diag * 0.15);
+            cam.zoom = 1; cam.updateProjectionMatrix();
+          }
+          controls.update(); saveCam(); invalidate();
+        };
+
+        controls.addEventListener('change', saveCam);
+        controls.addEventListener('change', invalidate);
+        tune3d();
+        // стартовый режим — какой запрошен снаружи
+        if (modeRef.current.mode === '2d') setMode('2d', modeRef.current.side);
+        else if (cam3d.current) {
+          cam.position.set(...cam3d.current.pos);
+          controls.target.set(...cam3d.current.tgt);
+          cam.zoom = cam3d.current.zoom; cam.updateProjectionMatrix(); controls.update();
+        } else { cam.position.set(0, diag * 0.85, diag * 0.15); controls.update(); }
+
+        apiRef.current = {
+          setBg: (c) => { scene.background = new THREE.Color(c); invalidate(); },
+          setProj: swapProj, setMode, zoomBy, fit, invalidate,
+        };
+        setStatus('');
+
+        let raf = 0;
+        const loop = () => {
+          raf = requestAnimationFrame(loop);
+          const moved = controls.update(); // true пока идёт damping/жест
+          if (!needs && !moved) return; // простой → кадр не рисуем (GPU отдыхает)
+          needs = false;
+          head.position.copy(cam.position); // свет всегда со стороны камеры
+          headTarget.position.copy(controls.target); headTarget.updateMatrixWorld();
+          renderer.render(scene, cam);
+        };
+        loop();
+        const onResize = () => {
+          if (!mount.clientWidth || !mount.clientHeight) return; // скрытый контейнер → aspect NaN
+          cw = mount.clientWidth; ch = mount.clientHeight; const aspect = cw / ch;
+          if ((cam as import('three').OrthographicCamera).isOrthographicCamera) {
+            const o = cam as import('three').OrthographicCamera;
+            const hh = curMode === '2d' ? fitHalfH() : (o.top - o.bottom) / 2;
+            o.top = hh; o.bottom = -hh; o.left = -hh * aspect; o.right = hh * aspect; o.updateProjectionMatrix();
+          } else { (cam as import('three').PerspectiveCamera).aspect = aspect; (cam as import('three').PerspectiveCamera).updateProjectionMatrix(); }
+          renderer.setSize(cw, ch);
+          invalidate();
+        };
+        const ro = new ResizeObserver(onResize); ro.observe(mount);
+
+        cleanup = () => {
+          cancelAnimationFrame(raf); ro.disconnect();
+          controls.removeEventListener('change', saveCam);
+          controls.removeEventListener('change', invalidate);
+          controls.dispose();
+          built.dispose(); builtRef.current = null;
+          renderer.dispose(); renderer.domElement.remove(); apiRef.current = null;
+        };
+      } catch (e) {
+        if (!cancelled) setStatus('Ошибка 3D: ' + (e instanceof Error ? e.message : String(e)));
+      }
+    })();
+    return () => { cancelled = true; cleanup(); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [geom]);
+
+  const overlay = !geom ? (progress || 'Построение 3D-геометрии…') : status;
+  return (
+    <>
+      <div class="viewer-toolbar">
+        {mode === '2d' ? (
+          <>
+            <div class="seg">
+              <button class={side === 'top' ? 'on' : ''} onClick={() => onSide('top')}>Верх</button>
+              <button class={side === 'bottom' ? 'on' : ''} onClick={() => onSide('bottom')}>Низ</button>
+            </div>
+            <button title="3D-просмотр" onClick={() => onMode('3d')}>3D</button>
+            <button title="Уменьшить" onClick={() => apiRef.current?.zoomBy(1 / 1.4)}>−</button>
+            <button title="Увеличить" onClick={() => apiRef.current?.zoomBy(1.4)}>+</button>
+            <button title="Вписать" onClick={() => apiRef.current?.fit()}>⤢</button>
+            <button title="Сохранить PNG" onClick={onExport}>PNG</button>
+          </>
+        ) : (
+          <>
+            <button title="Вернуться к 2D" onClick={() => onMode('2d')}>← 2D</button>
+            <div class="seg" title="Проекция">
+              <button class={proj === 'persp' ? 'on' : ''} onClick={() => setProj('persp')}>Перспектива</button>
+              <button class={proj === 'ortho' ? 'on' : ''} onClick={() => setProj('ortho')}>Орто</button>
+            </div>
+          </>
+        )}
+        <div class="seg" title="Фон">
+          <button class={bg === 'graphite' ? 'on' : ''} onClick={() => setBg('graphite')}>Тёмный</button>
+          <button class={bg === 'white' ? 'on' : ''} onClick={() => setBg('white')}>Белый</button>
+          <button class={bg === 'gray' ? 'on' : ''} onClick={() => setBg('gray')}>Серый</button>
+          <button class={bg === 'black' ? 'on' : ''} onClick={() => setBg('black')}>Чёрный</button>
+        </div>
+      </div>
+      <div ref={mountRef} style="position:absolute;inset:0" />
+      {overlay && <div class="overlay-msg"><div class="spinner" /><div>{overlay}</div></div>}
+    </>
+  );
+}

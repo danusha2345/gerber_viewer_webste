@@ -73,6 +73,45 @@ export function drillUnits(content: string): 'mm' | 'in' | null {
 }
 
 /**
+ * Формат координат Excellon, когда он НЕ объявлен в файле (нет FILE_FORMAT/FMAT/
+ * ;FORMAT/LZ/TZ и координаты без десятичной точки). Такие файлы (напр. Allegro,
+ * SUPPRESS-LEAD/TRAIL-ZEROES NO) пишут координаты фиксированной ширины, а парсер
+ * по умолчанию читает их как 2.4 (inch) с trailing-подавлением → координаты в
+ * 10 раз меньше, все отверстия слипаются у угла платы. Если все координаты одной
+ * длины и она не совпадает с дефолтом — вычисляем places по ширине.
+ */
+export function detectDrillFormat(content: string): { places: [number, number]; zero: 'L' | 'T' } | null {
+  const head = content.slice(0, 8192);
+  // формат объявлен явно → парсер справится сам
+  if (/;\s*FILE_FORMAT\s*=/i.test(head)) return null; // Altium
+  if (/;\s*FORMAT\s*=?\s*\{/i.test(head)) return null; // KiCad
+  if (/\b(?:METRIC|INCH)\s*,\s*(?:LZ|TZ)/i.test(head)) return null; // подавление объявлено
+  if (/\bFMAT\b/.test(head)) return null;
+
+  let len = 0;
+  let count = 0;
+  for (const line of content.split(/\r?\n/)) {
+    if (line[0] !== 'X' && line[0] !== 'Y') continue;
+    for (const m of line.matchAll(/[XY](-?)(\d+(?:\.\d+)?)/g)) {
+      if (m[2].includes('.')) return null; // явная десятичная точка — формат не нужен
+      if (!len) len = m[2].length;
+      else if (m[2].length !== len) return null; // ширина плавает → есть подавление нулей
+      count++;
+    }
+    if (count >= 400) break;
+  }
+  if (count < 4 || !len) return null;
+  const inch = drillUnits(content) !== 'mm';
+  // типовые фикс-ширины: inch 2.4 (дефолт), 2.5, 3.5; metric 3.3 (дефолт), 3.4, 4.4
+  const trailing = inch ? (len <= 6 ? 4 : 5) : (len <= 6 ? 3 : 4);
+  const leading = len - trailing;
+  if (leading < 1 || leading > 4) return null;
+  const dflt: [number, number] = inch ? [2, 4] : [3, 3];
+  if (leading === dflt[0] && trailing === dflt[1]) return null; // совпало с дефолтом
+  return { places: [leading, trailing], zero: 'L' }; // фикс-ширина: padLeft — no-op
+}
+
+/**
  * Итоговые единицы Excellon: шапка приоритетна; иначе эвристика по максимальному
  * диаметру инструмента (дюймовые свёрла ~0.01–0.25", метрические ~0.2–6мм;
  * максимум < 0.16 практически наверняка дюймы).

@@ -89,6 +89,15 @@ for (const name of real) {
     const m = res.metrics;
     check('габариты вычислены', m.length != null && m.width != null && m.length > 1 && m.width > 1, `${m.length}×${m.width}`);
     check('SVG не пустой', res.topSvg.length > 500, `top ${res.topSvg.length} байт`);
+    // отверстия внутри платы (ловит регрессии формата Excellon: не тот places/zero →
+    // координаты в 10 раз меньше/больше и все дырки слипаются у угла)
+    if (res.holes.length && res.viewBox) {
+      const k = res.units === 'in' ? 25.4 : 1;
+      const [vx, vy, vw, vh] = res.viewBox.map((v) => (v / 1000) * k);
+      const pad = Math.max(vw, vh) * 0.05;
+      const inside = res.holes.filter((h) => h.x >= vx - pad && h.x <= vx + vw + pad && h.y >= vy - pad && h.y <= vy + vh + pad).length;
+      check(`отверстия внутри платы (${inside}/${res.holes.length})`, inside >= res.holes.length * 0.9);
+    }
     console.log(`  · ${m.length}×${m.width} мм, меди: ${m.layersCount}, сверло: ${m.minDrill}, отверстий: ${m.holeCount}, слоёв: ${res.layersDetected}, игнор: ${res.ignored.length}${res.warnings.length ? `, предупреждений: ${res.warnings.length}` : ''}`);
   } catch (e) {
     failures++;

@@ -1,5 +1,6 @@
 // Рендер реалистичной платы (Top/Bottom) через @sctg/pcb-stackup. SVG-строки,
 // без DOM — выполняется в воркере. Цвета: зелёная маска, золото ENIG, текстолит.
+import { detectDrillFormat } from './detect';
 import type { LayerSide, LayerType } from './types';
 
 // @sctg/pcb-stackup: type:module, но CJS (export =) — namespace+каст (см. detect.ts).
@@ -36,13 +37,19 @@ const COLOR = {
 };
 
 export async function buildStackup(layers: RenderLayer[]): Promise<StackupOut> {
-  const input = layers.map((l) => ({
-    filename: l.name,
-    gerber: l.text,
-    // подсказки pcb-stackup (тот же словарь, что whats-that-gerber); unknown -> пусть решает сам
-    type: l.type !== 'unknown' ? l.type : undefined,
-    side: l.side || undefined,
-  }));
+  const input = layers.map((l) => {
+    // Excellon с фикс-шириной без объявленного формата: прокинуть places/zero в
+    // gerber-parser внутри pcb-stackup — иначе отверстия в 2D в 10 раз меньше (см. parse.ts)
+    const fmt = l.type === 'drill' ? detectDrillFormat(l.text) : null;
+    return {
+      filename: l.name,
+      gerber: l.text,
+      // подсказки pcb-stackup (тот же словарь, что whats-that-gerber); unknown -> пусть решает сам
+      type: l.type !== 'unknown' ? l.type : undefined,
+      side: l.side || undefined,
+      options: fmt ? { places: fmt.places, zero: fmt.zero, filetype: 'drill' } : undefined,
+    };
+  });
 
   const stackup = await pcbStackup(input, { color: COLOR });
   const top = stackup.top;

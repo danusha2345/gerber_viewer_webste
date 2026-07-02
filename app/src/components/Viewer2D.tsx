@@ -10,6 +10,8 @@ interface Props {
   onSide: (s: 'top' | 'bottom') => void;
   onExport: () => void;
   on3D: () => void;
+  /** текущий кадр (координаты viewBox) — чтобы GL-вьювер продолжил вид с того же места */
+  onViewChange?: (v: { x: number; y: number; w: number; h: number }) => void;
 }
 
 interface View { x: number; y: number; w: number; h: number; }
@@ -23,20 +25,55 @@ const BG2D: Record<string, string> = {
 
 // Зум/панорама через viewBox SVG (вектор ре-растеризуется браузером → резко на любом
 // увеличении, без лимитов текстуры GPU и без пропадания частей изображения).
-export function Viewer2D({ topSvg, bottomSvg, side, viewBox, onSide, onExport, on3D }: Props) {
+// На тяжёлых платах каждая смена viewBox = полная перерисовка SVG (сотни мс) → жест
+// ведём CSS-transform'ом обёртки (GPU-композитинг, плавно), а настоящий viewBox
+// коммитим с дебаунсом после остановки жеста — тогда снова резкий вектор.
+export function Viewer2D({ topSvg, bottomSvg, side, viewBox, onSide, onExport, on3D, onViewChange }: Props) {
   const stageRef = useRef<HTMLDivElement>(null);
+  const boxRef = useRef<HTMLDivElement | null>(null); // обёртка SVG для transform-жеста
   const svgRef = useRef<SVGSVGElement | null>(null);
   const home = useRef<View | null>(null);
-  const view = useRef<View | null>(null);
+  const view = useRef<View | null>(null); // логический (целевой) кадр
+  const committed = useRef<View | null>(null); // viewBox, реально установленный в SVG
+  const commitTimer = useRef<number | undefined>(undefined);
   const drag = useRef<{ x: number; y: number } | null>(null);
   const [grabbing, setGrabbing] = useState(false);
   const [bg, setBg] = useState<keyof typeof BG2D>('graphite');
 
   const svgText = side === 'top' ? topSvg : bottomSvg;
 
-  const applyView = () => {
+  const scaleFor = (v: View, r: { width: number; height: number }) => Math.min(r.width / v.w, r.height / v.h);
+
+  // применить view.current в сам SVG (перерисовка вектора) и снять transform
+  const commit = () => {
+    clearTimeout(commitTimer.current);
     const v = view.current, svg = svgRef.current;
-    if (v && svg) svg.setAttribute('viewBox', `${v.x} ${v.y} ${v.w} ${v.h}`);
+    if (!v || !svg) return;
+    svg.setAttribute('viewBox', `${v.x} ${v.y} ${v.w} ${v.h}`);
+    committed.current = { ...v };
+    if (boxRef.current) boxRef.current.style.transform = '';
+    onViewChange?.({ ...v });
+  };
+
+  // во время жеста: CSS-transform от закоммиченного кадра к целевому (без перерисовки SVG)
+  const applyView = () => {
+    const v = view.current, svg = svgRef.current, box = boxRef.current, stage = stageRef.current;
+    if (!v || !svg) return;
+    const c = committed.current;
+    if (!c || !box || !stage) { commit(); return; }
+    const r = stage.getBoundingClientRect();
+    if (!r.width || !r.height) return;
+    const s0 = scaleFor(c, r), s1 = scaleFor(v, r);
+    const ratio = s1 / s0;
+    // letterbox-отступы (preserveAspectRatio=meet) для обоих кадров
+    const p0x = (r.width - c.w * s0) / 2, p0y = (r.height - c.h * s0) / 2;
+    const p1x = (r.width - v.w * s1) / 2, p1y = (r.height - v.h * s1) / 2;
+    const tx = p1x - v.x * s1 - ratio * (p0x - c.x * s0);
+    const ty = p1y - v.y * s1 - ratio * (p0y - c.y * s0);
+    box.style.transformOrigin = '0 0';
+    box.style.transform = `translate(${tx}px, ${ty}px) scale(${ratio})`;
+    clearTimeout(commitTimer.current);
+    commitTimer.current = window.setTimeout(commit, 200);
   };
 
   // масштаб «пиксель экрана → единица SVG» с учётом preserveAspectRatio=meet (letterbox)
@@ -51,7 +88,7 @@ export function Viewer2D({ topSvg, bottomSvg, side, viewBox, onSide, onExport, o
   const fit = () => {
     if (home.current) {
       view.current = { ...home.current };
-      applyView();
+      commit();
     }
   };
 
@@ -61,9 +98,15 @@ export function Viewer2D({ topSvg, bottomSvg, side, viewBox, onSide, onExport, o
     const stage = stageRef.current;
     if (!stage) return;
     const prev = home.current;
-    stage.innerHTML = svgText || '';
-    const svg = stage.querySelector('svg') as SVGSVGElement | null;
+    stage.innerHTML = '';
+    const box = document.createElement('div');
+    box.style.width = '100%'; box.style.height = '100%'; box.style.willChange = 'transform';
+    box.innerHTML = svgText || '';
+    stage.appendChild(box);
+    boxRef.current = box;
+    const svg = box.querySelector('svg') as SVGSVGElement | null;
     svgRef.current = svg;
+    committed.current = null;
     if (!svg) return;
     // габариты платы — из ЗАМОРОЖЕННОГО viewBox (prop); fallback на viewBox самого SVG.
     // Так выключение контура (другой bbox у SVG) НЕ меняет кадр/размер платы.
@@ -79,7 +122,7 @@ export function Viewer2D({ topSvg, bottomSvg, side, viewBox, onSide, onExport, o
     (svg as unknown as HTMLElement).style.display = 'block';
     const same = prev && view.current &&
       prev.x === home.current.x && prev.y === home.current.y && prev.w === home.current.w && prev.h === home.current.h;
-    if (same) applyView(); // сохранить текущий зум/позицию
+    if (same) commit(); // сохранить текущий зум/позицию
     else fit();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [svgText]);
@@ -89,9 +132,9 @@ export function Viewer2D({ topSvg, bottomSvg, side, viewBox, onSide, onExport, o
   useEffect(() => {
     const stage = stageRef.current;
     if (!stage) return;
-    const ro = new ResizeObserver(() => { if (view.current) applyView(); });
+    const ro = new ResizeObserver(() => { if (view.current) commit(); });
     ro.observe(stage);
-    return () => ro.disconnect();
+    return () => { ro.disconnect(); clearTimeout(commitTimer.current); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -104,13 +147,14 @@ export function Viewer2D({ topSvg, bottomSvg, side, viewBox, onSide, onExport, o
     const offY = e.clientY - rectTop - padY;
     const ux = v.x + offX / s; // точка под курсором в координатах SVG
     const uy = v.y + offY / s;
-    const f = e.deltaY < 0 ? 1.15 : 1 / 1.15;
-    // ограничим зум: не глубже 1/2000 home и не дальше 4× home
+    let f = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+    // ограничим зум: не глубже 1/2000 home и не дальше 4× home (клампим, а не блокируем)
     const minW = (home.current?.w ?? v.w) / 2000;
     const maxW = (home.current?.w ?? v.w) * 4;
-    let nw = v.w / f, nh = v.h / f;
-    if (nw < minW || nw > maxW) return;
-    view.current = { x: ux - (ux - v.x) / f, y: uy - (uy - v.y) / f, w: nw, h: nh };
+    const nw = Math.min(maxW, Math.max(minW, v.w / f));
+    if (nw === v.w) return;
+    f = v.w / nw;
+    view.current = { x: ux - (ux - v.x) / f, y: uy - (uy - v.y) / f, w: nw, h: v.h / f };
     applyView();
   };
 
@@ -129,7 +173,7 @@ export function Viewer2D({ topSvg, bottomSvg, side, viewBox, onSide, onExport, o
     view.current = { ...v, x: v.x - dx, y: v.y - dy };
     applyView();
   };
-  const onUp = () => { drag.current = null; setGrabbing(false); };
+  const onUp = () => { drag.current = null; setGrabbing(false); if (view.current) commit(); };
 
   const zoomBy = (f: number) => {
     const v = view.current;
@@ -160,7 +204,7 @@ export function Viewer2D({ topSvg, bottomSvg, side, viewBox, onSide, onExport, o
       </div>
       <div
         ref={stageRef}
-        style={`background:${BG2D[bg]}`}
+        style={`background:${BG2D[bg]};overflow:hidden`}
         class={`viewer-stage${grabbing ? ' grabbing' : ''}`}
         onWheel={onWheel}
         onPointerDown={onDown}

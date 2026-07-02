@@ -1,0 +1,200 @@
+// Булевы операции над плоскими контурами ([x0,y0,x1,y1,...] в мм) через Clipper2-WASM
+// (настоящий C++ Clipper2: целочисленный движок Vatti — устойчивый и на порядки быстрее
+// martinez/polygon-clipping, на котором 6-слойные платы считались десятки секунд и падали
+// в SweepLine; чистый TS-порт clipper2-js тоже отпал — считал одну плату дольше 9 минут).
+// Контуры ОРИЕНТИРОВАННЫЕ: дырки противоположны внешним (правило NONZERO) — ровно то,
+// что принимает libtess-тесселяция, поэтому вложенность (MultiPolygon) не нужна:
+// и вход, и выход — просто список колец.
+//
+// WASM инициализируется асинхронно: перед первым использованием вызвать await initClip()
+// (см. doBuild3d в pcb.worker.ts); сами операции после этого синхронные.
+import Clipper2ZFactory from 'clipper2-wasm/dist/es/clipper2z.js';
+// адрес .wasm-бинаря: Vite отдаёт как ассет; в Node-тестах esbuild-плагин подставляет путь
+import wasmUrl from 'clipper2-wasm/dist/es/clipper2z.wasm?url';
+
+export type Contours = number[][];
+
+// точность: 5 знаков после запятой (сетка 10 нм) — выше любой апертуры
+const PRECISION = 5;
+
+interface PathD { assign(a: Float64Array): void; view(): Float64Array; size(): number; delete(): void; }
+interface PathsD { push_back(p: PathD): void; get(i: number): PathD; size(): number; delete(): void; }
+interface ClipModule {
+  PathD: new () => PathD;
+  PathsD: new () => PathsD;
+  FillRule: { NonZero: unknown };
+  TriangulateResult: { Success: unknown };
+  UnionSelfD(s: PathsD, f: unknown, precision: number): PathsD;
+  DifferenceD(s: PathsD, c: PathsD, f: unknown, precision: number): PathsD;
+  IntersectD(s: PathsD, c: PathsD, f: unknown, precision: number): PathsD;
+  SimplifyPathsD(p: PathsD, epsilon: number, isClosedPath: boolean): PathsD;
+  TriangulateD(p: PathsD, decimalPlaces: number, useDelaunay: boolean): { result: unknown; solution: PathsD };
+}
+
+// ДВА независимых wasm-инстанса: булевы операции (стабильные) и триангулятор (может
+// кинуть C++-исключение → abort() эмскриптена, после которого инстанс в неопределённом
+// состоянии). Изоляция не даёт упавшей триангуляции отравить булевы операции; мёртвый
+// инстанс пересоздаётся при следующем initClip() (каждый build3d).
+let M: ClipModule | null = null; // булевы операции
+let MT: ClipModule | null = null; // триангуляция
+let deadM = false;
+let deadT = false;
+
+const factory = (): Promise<ClipModule> =>
+  (Clipper2ZFactory as (o?: Record<string, unknown>) => Promise<unknown>)({
+    locateFile: () => wasmUrl,
+  }) as Promise<ClipModule>;
+
+export async function initClip(): Promise<void> {
+  if (!M || deadM) { M = await factory(); deadM = false; }
+  if (!MT || deadT) { MT = await factory(); deadT = false; }
+}
+
+const mod = (): ClipModule => {
+  if (deadM) throw new Error('clip.ts: wasm-модуль аварийно остановлен (перезапуск при следующем построении)');
+  if (!M) throw new Error('clip.ts: initClip() не вызван до булевых операций');
+  return M;
+};
+
+const isAbort = (e: unknown): boolean =>
+  e instanceof Error && (e.constructor.name === 'RuntimeError' || /[Aa]bort/.test(e.message));
+
+// PathD хранит точки триплетами (x,y,z) в куче wasm — заливаем одним assign() без
+// пообъектного маршалинга (миллионы точек на тяжёлых платах)
+function toPaths(m: ClipModule, contours: Contours): PathsD {
+  const ps = new m.PathsD();
+  for (const c of contours) {
+    const n = c.length >> 1;
+    if (n < 3) continue;
+    const arr = new Float64Array(n * 3);
+    for (let i = 0; i < n; i++) { arr[i * 3] = c[i * 2]; arr[i * 3 + 1] = c[i * 2 + 1]; }
+    const p = new m.PathD();
+    p.assign(arr);
+    ps.push_back(p); // push_back копирует — временный wrapper освобождаем
+    p.delete();
+  }
+  return ps;
+}
+
+function fromPaths(paths: PathsD): Contours {
+  const out: Contours = [];
+  const np = paths.size();
+  for (let i = 0; i < np; i++) {
+    const p = paths.get(i); // копия — удаляем после чтения
+    const v = p.view();
+    const n = v.length / 3;
+    if (n >= 3) {
+      const c = new Array<number>(n * 2);
+      for (let j = 0; j < n; j++) { c[j * 2] = v[j * 3]; c[j * 2 + 1] = v[j * 3 + 1]; }
+      out.push(c);
+    }
+    p.delete();
+  }
+  return out;
+}
+
+// abort внутри операции → пометить инстанс мёртвым и пробросить (вызывающие в boardGeom
+// обёрнуты в safeC-фолбэки)
+function guardM<T>(op: () => T): T {
+  try { return op(); } catch (e) { if (isAbort(e)) deadM = true; throw e; }
+}
+
+/** eps > 0 → RDP-упрощение результата: последующие булевы операции/триангуляция работают
+ *  на кратно меньшем числе точек. Возможные самопересечения от RDP булевым операциям не
+ *  страшны (NONZERO), а перед триангуляцией их вычищает triangulate(). */
+export function union(subject: Contours, eps = 0): Contours {
+  if (!subject.length) return [];
+  const m = mod();
+  return guardM(() => {
+    const s = toPaths(m, subject);
+    let r = m.UnionSelfD(s, m.FillRule.NonZero, PRECISION);
+    if (eps > 0) { const sim = m.SimplifyPathsD(r, eps, true); r.delete(); r = sim; }
+    const out = fromPaths(r);
+    s.delete(); r.delete();
+    return out;
+  });
+}
+
+export function difference(subject: Contours, clip: Contours): Contours {
+  if (!subject.length) return [];
+  if (!clip.length) return subject;
+  const m = mod();
+  return guardM(() => {
+    const s = toPaths(m, subject), c = toPaths(m, clip);
+    const r = m.DifferenceD(s, c, m.FillRule.NonZero, PRECISION);
+    const out = fromPaths(r);
+    s.delete(); c.delete(); r.delete();
+    return out;
+  });
+}
+
+export function intersection(subject: Contours, clip: Contours): Contours {
+  if (!subject.length || !clip.length) return [];
+  const m = mod();
+  return guardM(() => {
+    const s = toPaths(m, subject), c = toPaths(m, clip);
+    const r = m.IntersectD(s, c, m.FillRule.NonZero, PRECISION);
+    const out = fromPaths(r);
+    s.delete(); c.delete(); r.delete();
+    return out;
+  });
+}
+
+/** Триангуляция контуров ЦЕЛИКОМ в wasm (на порядок быстрее libtess):
+ *  union NONZERO (нормализует перекрытия/полярность как libtess) → RDP-упрощение eps
+ *  (union дуговых контуров рождает тучи почти-коллинеарных точек — на глаз ничего
+ *  не меняется, а треугольников в разы меньше) → ушная триангуляция.
+ *  eps по умолчанию 0.002 = CHORD-погрешность дуг: заодно вычищает почти-вырожденные
+ *  шаги в 1-2 единицы сетки, на которых триангулятор кидает C++-исключение (som).
+ *  clean=true — вход уже выход НАШЕЙ булевой операции (без перекрытий): первый
+ *  нормализующий union пропускается (на меди в сотни тысяч точек это секунды).
+ *  Выход — плоские пары [x1,y1,x2,y2,x3,y3,...] как у tessellate(); null → фолбэк libtess. */
+export function triangulate(contours: Contours, eps = 0.002, clean = false): number[] | null {
+  if (!contours.length || deadT || !MT) return null;
+  const m = MT;
+  let tr: { result: unknown; solution: PathsD };
+  try {
+    const s = toPaths(m, contours);
+    let u = s;
+    if (!clean) {
+      u = m.UnionSelfD(s, m.FillRule.NonZero, PRECISION);
+      s.delete();
+    }
+    let paths = u;
+    if (eps > 0) {
+      // RDP-упрощение может родить самопересечения → повторный union (дёшев на уже
+      // упрощённых точках) гарантирует триангулятору чистый вход
+      const sim = m.SimplifyPathsD(u, eps, true);
+      u.delete();
+      paths = m.UnionSelfD(sim, m.FillRule.NonZero, PRECISION);
+      sim.delete();
+    }
+    tr = m.TriangulateD(paths, PRECISION, false);
+    paths.delete();
+  } catch (e) {
+    if (isAbort(e)) deadT = true; // инстанс триангулятора мёртв до следующего initClip()
+    console.warn('clip.triangulate: сбой wasm-триангуляции, фолбэк libtess', e);
+    return null;
+  }
+  const sol = tr.solution;
+  if (tr.result !== m.TriangulateResult.Success) {
+    sol.delete();
+    return null; // напр. PathsIntersect — молча уходим на libtess
+  }
+  const nt = sol.size();
+  const out = new Array<number>(nt * 6);
+  let o = 0;
+  for (let i = 0; i < nt; i++) {
+    const p = sol.get(i); // копия — удаляем после чтения
+    const v = p.view(); // (x,y,z)×3
+    if (v.length >= 9) {
+      out[o] = v[0]; out[o + 1] = v[1]; out[o + 2] = v[3];
+      out[o + 3] = v[4]; out[o + 4] = v[6]; out[o + 5] = v[7];
+      o += 6;
+    }
+    p.delete();
+  }
+  sol.delete();
+  out.length = o;
+  return out;
+}

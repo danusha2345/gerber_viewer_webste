@@ -1,7 +1,7 @@
 // Promise-обёртка над воркером (RPC по id) + колбэк прогресса.
 import type { AnalyzeResult } from './types';
-import type { MappingEntry, UnzipResult } from './pcb.worker';
-import type { Plot3DData } from './plot3d';
+import type { Build3DParams, MappingEntry, UnzipResult } from './pcb.worker';
+import type { BoardGeom } from './boardGeom';
 
 type Pending = {
   resolve: (v: unknown) => void;
@@ -56,8 +56,9 @@ export class PcbWorker {
     return this.call<AnalyzeResult>({ cmd: 'analyze', mapping }, [], onProgress);
   }
 
-  plot3d(mapping: MappingEntry[], onProgress?: (m: string) => void): Promise<Plot3DData> {
-    return this.call<Plot3DData>({ cmd: 'plot3d', mapping }, [], onProgress);
+  /** плоттинг + вычисление 3D-геометрии в воркере (transferable Float32Array) */
+  build3d(params: Build3DParams, onProgress?: (m: string) => void): Promise<BoardGeom> {
+    return this.call<BoardGeom>({ cmd: 'build3d', ...params }, [], onProgress);
   }
 
   dispose() {

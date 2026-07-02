@@ -5,6 +5,8 @@ import './boot-polyfills';
 import JSZip from 'jszip';
 import { analyzeBoard, classifyFiles } from './analysis';
 import { plotLayer, type Plot3DData } from './plot3d';
+import { computeBoardGeom, type BoardGeom, type GeomPart } from './boardGeom';
+import { initClip } from './clip';
 import type { MappingEntry, UnzipLayer } from './analysis';
 import type { AnalyzeResult, Detection, LayerSide, LayerType } from './types';
 
@@ -15,12 +17,18 @@ export interface UnzipResult {
   layers: UnzipLayer[];
   ignored: string[]; // файлы, не являющиеся gerber/drill (README/BOM и пр.)
 }
+export interface Build3DParams {
+  mapping: MappingEntry[];
+  holes: { x: number; y: number; d: number }[];
+  viewBox: [number, number, number, number] | null;
+  units: 'mm' | 'in';
+}
 type Req =
   | { id: number; cmd: 'unzip'; buffer: ArrayBuffer }
   | { id: number; cmd: 'analyze'; mapping: MappingEntry[] }
-  | { id: number; cmd: 'plot3d'; mapping: MappingEntry[] };
+  | ({ id: number; cmd: 'build3d' } & Build3DParams);
 type Res =
-  | { id: number; ok: true; result: UnzipResult | AnalyzeResult | Plot3DData }
+  | { id: number; ok: true; result: UnzipResult | AnalyzeResult | BoardGeom }
   | { id: number; ok: false; error: string }
   | { id: number; progress: string };
 
@@ -28,7 +36,8 @@ type Res =
 let FILES: Record<string, string> = {};
 let DET: Record<string, Detection> = {};
 
-const post = (m: Res) => (self as unknown as Worker).postMessage(m);
+const post = (m: Res, transfer?: Transferable[]) =>
+  (self as unknown as Worker).postMessage(m, transfer ?? []);
 
 async function doUnzip(buffer: ArrayBuffer, id: number): Promise<UnzipResult> {
   FILES = {};
@@ -53,8 +62,13 @@ async function doAnalyze(mapping: MappingEntry[], id: number): Promise<AnalyzeRe
   return analyzeBoard(FILES, DET, mapping, (msg) => post({ id, progress: msg }));
 }
 
-async function doPlot3d(mapping: MappingEntry[], id: number): Promise<Plot3DData> {
-  post({ id, progress: 'Построение 3D-геометрии…' });
+// Плоттинг слоёв + вычисление 3D-геометрии ЦЕЛИКОМ в воркере: булевы операции и
+// триангуляция на тяжёлых платах занимают десятки секунд — на главном потоке это
+// морозило вкладку. Наружу уходят transferable Float32Array (см. boardGeom.ts).
+async function doBuild3d(p: Build3DParams, id: number): Promise<{ result: BoardGeom; transfer: Transferable[] }> {
+  const { mapping, holes, viewBox, units } = p;
+  post({ id, progress: 'Плоттинг слоёв…' });
+  const clipReady = initClip(); // wasm Clipper2 грузится параллельно с плоттингом
   // плоттим ВСЕ слои по типу/стороне (без учёта видимости) — toggle потом только скрывает меши
   const find = (type: LayerType, side: LayerSide) =>
     mapping.find((m) => m.type === type && m.side === side && FILES[m.name] != null)?.name;
@@ -72,15 +86,45 @@ async function doPlot3d(mapping: MappingEntry[], id: number): Promise<Plot3DData
     plot(find('solderpaste', 'bottom')),
     plot(mapping.find((m) => m.type === 'outline' && FILES[m.name] != null)?.name),
   ]);
+  const data: Plot3DData = { copperTop, copperBottom, maskTop, maskBottom, silkTop, silkBottom, pasteTop, pasteBottom, outline, units };
 
-  // единицы — из любого slice 'size'
-  const allTrees = [copperTop, copperBottom, maskTop, maskBottom, outline];
-  let units: 'mm' | 'in' = 'mm';
-  for (const t of allTrees) {
-    const sz = t?.find((o) => o.type === 'size') as { units?: string } | undefined;
-    if (sz?.units) { units = sz.units === 'in' ? 'in' : 'mm'; break; }
+  await clipReady;
+  const boardK = units === 'in' ? 25.4 : 1;
+  const vb = viewBox ?? [0, 0, 100000, 80000];
+  const mmW = (vb[2] / 1000) * boardK || 100;
+  const mmH = (vb[3] / 1000) * boardK || 80;
+  const thickness = Math.max(0.8, Math.min(mmW, mmH) * 0.016);
+  const onProgress = (msg: string) => post({ id, progress: msg });
+
+  // верх и низ считаются ПАРАЛЛЕЛЬНО в двух под-воркерах (~2× на тяжёлых платах);
+  // текстолит/стволы — здесь. Если вложенные воркеры недоступны/упали — локальный счёт.
+  let geom: BoardGeom;
+  try {
+    const spawnSide = (only: 'top' | 'bottom') => new Promise<GeomPart[]>((resolve, reject) => {
+      const w = new Worker(new URL('./geomSide.worker.ts', import.meta.url), { type: 'module' });
+      w.onmessage = (ev: MessageEvent<{ progress?: string; ok?: boolean; parts?: GeomPart[]; error?: string }>) => {
+        const m = ev.data;
+        if (m.progress != null) { onProgress(m.progress); return; }
+        w.terminate();
+        if (m.ok) resolve(m.parts ?? []);
+        else reject(new Error(m.error ?? 'geomSide error'));
+      };
+      w.onerror = (ev: ErrorEvent) => { w.terminate(); reject(new Error(ev.message || 'geomSide worker error')); };
+      const sided: Plot3DData = only === 'top'
+        ? { ...data, copperBottom: null, maskBottom: null, silkBottom: null, pasteBottom: null }
+        : { ...data, copperTop: null, maskTop: null, silkTop: null, pasteTop: null };
+      w.postMessage({ data: sided, holes, viewBox, units, thickness, only });
+    });
+    const [top, bottom] = await Promise.all([spawnSide('top'), spawnSide('bottom')]);
+    const base = computeBoardGeom({
+      data: { ...data, copperTop: null, copperBottom: null, maskTop: null, maskBottom: null, silkTop: null, silkBottom: null, pasteTop: null, pasteBottom: null },
+      holes, viewBox, units, thickness, onProgress,
+    });
+    geom = { ...base, parts: [...base.parts, ...top, ...bottom] };
+  } catch {
+    geom = computeBoardGeom({ data, holes, viewBox, units, thickness, onProgress });
   }
-  return { copperTop, copperBottom, maskTop, maskBottom, silkTop, silkBottom, pasteTop, pasteBottom, outline, units };
+  return { result: geom, transfer: geom.parts.map((pt) => pt.positions.buffer as Transferable) };
 }
 
 self.onmessage = async (e: MessageEvent<Req>) => {
@@ -92,9 +136,9 @@ self.onmessage = async (e: MessageEvent<Req>) => {
     } else if (msg.cmd === 'analyze') {
       const result = await doAnalyze(msg.mapping, msg.id);
       post({ id: msg.id, ok: true, result });
-    } else if (msg.cmd === 'plot3d') {
-      const result = await doPlot3d(msg.mapping, msg.id);
-      post({ id: msg.id, ok: true, result });
+    } else if (msg.cmd === 'build3d') {
+      const { result, transfer } = await doBuild3d(msg, msg.id);
+      post({ id: msg.id, ok: true, result }, transfer);
     }
   } catch (err) {
     post({ id: msg.id, ok: false, error: err instanceof Error ? err.message : String(err) });

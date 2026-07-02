@@ -1,12 +1,12 @@
 // Парсинг Excellon (сверловка) через @sctg/gerber-parser: диаметры инструментов,
 // число отверстий, единицы. Выполняется в воркере.
-import { resolveDrillUnits } from './detect';
+import { detectDrillFormat, resolveDrillUnits } from './detect';
 
 // @sctg/gerber-parser: type:module, но CJS (export =) — namespace+каст (см. detect.ts).
 import * as gpNs from '@sctg/gerber-parser';
 type ParserStream = NodeJS.ReadWriteStream;
 const gerberParser = (((gpNs as Record<string, unknown>).default ?? gpNs) as
-  (opts: { filetype?: 'gerber' | 'drill' }) => ParserStream);
+  (opts: { filetype?: 'gerber' | 'drill'; places?: [number, number]; zero?: 'L' | 'T' }) => ParserStream);
 
 export interface HolePos {
   /** координаты центра, мм (в системе координат gerber) */
@@ -38,7 +38,10 @@ interface ParsedObj {
 function parseObjects(content: string, filetype: 'gerber' | 'drill'): Promise<ParsedObj[]> {
   return new Promise((resolve, reject) => {
     const objs: ParsedObj[] = [];
-    const p = gerberParser({ filetype });
+    // фикс-ширина без объявленного формата (Allegro 3.5 и т.п.) — иначе дефолт 2.4/T
+    // читает координаты в 10 раз меньше и отверстия слипаются у угла платы
+    const fmt = filetype === 'drill' ? detectDrillFormat(content) : null;
+    const p = gerberParser(fmt ? { filetype, places: fmt.places, zero: fmt.zero } : { filetype });
     p.on('data', (o: ParsedObj) => objs.push(o));
     p.on('error', reject);
     p.on('end', () => resolve(objs));

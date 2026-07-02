@@ -16,9 +16,9 @@
     "@sctg/gerber-to-svg": "^5.1.6",
     "@sctg/pcb-stackup": "^5.1.6",
     "@sctg/whats-that-gerber": "^5.1.6",
+    "clipper2-wasm": "^0.4.0",
     "jszip": "^3.10.1",
     "libtess": "^1.2.2",
-    "polygon-clipping": "^0.15.7",
     "preact": "^10.27.0",
     "three": "^0.184.0"
   },

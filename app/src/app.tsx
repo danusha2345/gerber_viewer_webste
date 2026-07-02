@@ -10,7 +10,7 @@ import { MappingTable } from './components/MappingTable';
 import { LayerPanel } from './components/LayerPanel';
 import { MetricsPanel } from './components/MetricsPanel';
 import { Viewer2D } from './components/Viewer2D';
-import { Viewer3D } from './components/Viewer3D';
+import { ViewerGL, type InitView2D } from './components/ViewerGL';
 
 type Phase = 'idle' | 'busy' | 'mapping' | 'viewing';
 
@@ -29,10 +29,14 @@ export function App() {
   const [side, setSide] = useState<'top' | 'bottom'>('top');
   const [viewMode, setViewMode] = useState<'2d' | '3d'>('2d');
   const [sidebarOpen, setSidebarOpen] = useState(true); // свернуть панель → плата на всю ширину
-  const [plot3d, setPlot3d] = useState<import('./core/plot3d').Plot3DData | null>(null);
+  const [geom3d, setGeom3d] = useState<import('./core/boardGeom').BoardGeom | null>(null);
+  const [progress3d, setProgress3d] = useState(''); // прогресс фоновой сборки 3D (в воркере)
   const [analysisId, setAnalysisId] = useState(0); // ++ на каждый «Применить» (новый анализ)
   const layersRef = useRef<LayerEntry[]>([]);
   layersRef.current = layers;
+  const resultRef = useRef<AnalyzeResult | null>(null);
+  // последний кадр SVG-вьювера (координаты viewBox) — GL-вьювер продолжает вид с того же места
+  const svgViewRef = useRef<{ x: number; y: number; w: number; h: number } | null>(null);
 
   // сообщить родителю (WordPress), что вьювер в iframe готов принимать/слать сообщения
   useEffect(() => { postReady(); }, []);
@@ -73,6 +77,7 @@ export function App() {
     try {
       const res = await getWorker().analyze(mapping(ls), setProgress);
       setResult(res);
+      resultRef.current = res;
       const m = res.metrics;
       postMetrics({ length: m.length, width: m.width, layersCount: m.layersCount, minDrill: m.minDrill, holeCount: m.holeCount }, originalFile.current?.name ?? '');
       setAnalysisId((n) => n + 1); // новый анализ → перестроить 3D-геометрию
@@ -114,12 +119,22 @@ export function App() {
     return m;
   }, [layers]);
 
-  // 3D: векторная геометрия (image-trees ВСЕХ слоёв) — раз на анализ (apply), НЕ на toggle/смену режима.
-  // Видимость потом регулируется setVisible (мгновенно).
+  // 3D: геометрия считается В ВОРКЕРЕ (булевы операции + триангуляция — десятки секунд на
+  // тяжёлых платах; на главном потоке это морозило вкладку) — раз на анализ (apply),
+  // НЕ на toggle/смену режима. Видимость потом регулируется setVisible (мгновенно).
   useEffect(() => {
     if (!analysisId) return;
+    const res = resultRef.current;
+    if (!res) return;
     let alive = true;
-    getWorker().plot3d(mapping(layersRef.current)).then((d) => { if (alive) setPlot3d(d); }).catch((e) => setError(e instanceof Error ? e.message : String(e)));
+    setGeom3d(null);
+    setProgress3d('Построение 3D-геометрии…');
+    getWorker().build3d(
+      { mapping: mapping(layersRef.current), holes: res.holes, viewBox: res.viewBox, units: res.units },
+      (msg) => { if (alive) setProgress3d(msg); },
+    )
+      .then((g) => { if (alive) { setGeom3d(g); setProgress3d(''); } })
+      .catch((e) => { if (alive) { setProgress3d(''); setError(e instanceof Error ? e.message : String(e)); } });
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [analysisId]);
@@ -151,11 +166,26 @@ export function App() {
     exportSvgToPng(svg, `${fileName.replace(/\.zip$/i, '')}-${side}.png`).catch((e) => setError(String(e)));
   }, [result, side, fileName]);
 
+  // кадр SVG → стартовый кадр 2D-GL (мм от центра платы, y вверх): вид не прыгает при подмене.
+  // SVG отображает контент зеркально по y (g transform scale(1,-1)) → анти-флип через 2*y0+h.
+  const initView2d = (): InitView2D | null => {
+    const iv = svgViewRef.current;
+    const vb = resultRef.current?.viewBox;
+    if (!iv || !vb || !vb[2]) return null;
+    const k = (resultRef.current?.units === 'in' ? 25.4 : 1) / 1000;
+    const gx = (iv.x + iv.w / 2) * k;
+    const gy = (2 * vb[1] + vb[3] - (iv.y + iv.h / 2)) * k;
+    return { dx: gx - (vb[0] + vb[2] / 2) * k, dy: gy - (vb[1] + vb[3] / 2) * k, hMM: iv.h * k };
+  };
+
   const reset = () => {
     setPhase('idle');
     setResult(null);
+    resultRef.current = null;
+    svgViewRef.current = null;
     setLayers([]);
-    setPlot3d(null);
+    setGeom3d(null);
+    setProgress3d('');
     originalFile.current = null;
     setError(null);
     setViewMode('2d');
@@ -210,12 +240,15 @@ export function App() {
 
           <div class="viewport">
             {result ? (
-              viewMode === '3d' ? (
-                <Viewer3D plot3d={plot3d} holes={result.holes} viewBox={result.viewBox}
-                  units={result.units} enabled={roleEnabled} on2D={() => setViewMode('2d')} />
+              viewMode === '3d' || geom3d ? (
+                // единый GL-вьювер: 3D всегда; 2D — как только геометрия готова (резкий зум без
+                // перерисовок). Пока геометрия считается, 2D работает через SVG-фолбэк ниже.
+                <ViewerGL geom={geom3d} progress={progress3d} enabled={roleEnabled} mode={geom3d ? viewMode : '3d'}
+                  side={side} initView2d={initView2d()} onMode={setViewMode} onSide={setSide} onExport={onExport} />
               ) : (
                 <Viewer2D topSvg={result.topSvg} bottomSvg={result.bottomSvg} side={side} viewBox={result.viewBox}
-                  onSide={setSide} onExport={onExport} on3D={() => setViewMode('3d')} />
+                  onSide={setSide} onExport={onExport} on3D={() => setViewMode('3d')}
+                  onViewChange={(v) => { svgViewRef.current = v; }} />
               )
             ) : (
               <div class="center-wrap"><div class="muted">{phase === 'mapping' ? 'Проверьте маппинг и нажмите «Применить»' : '…'}</div></div>

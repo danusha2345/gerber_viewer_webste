@@ -141,33 +141,33 @@ export function intersection(subject: Contours, clip: Contours): Contours {
 }
 
 /** Триангуляция контуров ЦЕЛИКОМ в wasm (на порядок быстрее libtess):
- *  union NONZERO (нормализует перекрытия/полярность как libtess) → RDP-упрощение eps
- *  (union дуговых контуров рождает тучи почти-коллинеарных точек — на глаз ничего
- *  не меняется, а треугольников в разы меньше) → ушная триангуляция.
- *  eps по умолчанию 0.002 = CHORD-погрешность дуг: заодно вычищает почти-вырожденные
- *  шаги в 1-2 единицы сетки, на которых триангулятор кидает C++-исключение (som).
- *  clean=true — вход уже выход НАШЕЙ булевой операции (без перекрытий): первый
- *  нормализующий union пропускается (на меди в сотни тысяч точек это секунды).
+ *  union NONZERO (нормализует перекрытия/полярность как libtess И вычищает почти-
+ *  вырожденные фичи, на которых триангулятор кидает C++-исключение) → ушная триангуляция.
+ *  БЕЗ RDP-упрощения: SimplifyPathsD(eps=CHORD) схлопывал мелкие кольца-окна маски
+ *  (стрелка хорды ~ eps) — окна над via исчезали, маска «заливала» их.
+ *  ВАЛИДАЦИЯ ПЛОЩАДИ: TriangulateD на некоторых конфигурациях МОЛЧА теряет мелкие
+ *  дыры (возвращает Success, но заливает окна). Сумма |треугольников| обязана сойтись
+ *  с площадью региона — иначе фолбэк libtess.
  *  Выход — плоские пары [x1,y1,x2,y2,x3,y3,...] как у tessellate(); null → фолбэк libtess. */
-export function triangulate(contours: Contours, eps = 0.002, clean = false): number[] | null {
+export function triangulate(contours: Contours): number[] | null {
   if (!contours.length || deadT || !MT) return null;
   const m = MT;
   let tr: { result: unknown; solution: PathsD };
+  let regionArea = 0;
   try {
     const s = toPaths(m, contours);
-    let u = s;
-    if (!clean) {
-      u = m.UnionSelfD(s, m.FillRule.NonZero, PRECISION);
-      s.delete();
-    }
-    let paths = u;
-    if (eps > 0) {
-      // RDP-упрощение может родить самопересечения → повторный union (дёшев на уже
-      // упрощённых точках) гарантирует триангулятору чистый вход
-      const sim = m.SimplifyPathsD(u, eps, true);
-      u.delete();
-      paths = m.UnionSelfD(sim, m.FillRule.NonZero, PRECISION);
-      sim.delete();
+    const paths = m.UnionSelfD(s, m.FillRule.NonZero, PRECISION);
+    s.delete();
+    // площадь региона (дыры со знаком минус) — эталон для проверки триангуляции
+    const np = paths.size();
+    for (let i = 0; i < np; i++) {
+      const p = paths.get(i);
+      const v = p.view();
+      const n = v.length / 3;
+      let acc = 0;
+      for (let j = 0; j < n; j++) { const jj = (j + 1) % n; acc += v[j * 3] * v[jj * 3 + 1] - v[jj * 3] * v[j * 3 + 1]; }
+      regionArea += acc / 2;
+      p.delete();
     }
     tr = m.TriangulateD(paths, PRECISION, false);
     paths.delete();
@@ -184,17 +184,24 @@ export function triangulate(contours: Contours, eps = 0.002, clean = false): num
   const nt = sol.size();
   const out = new Array<number>(nt * 6);
   let o = 0;
+  let triArea = 0;
   for (let i = 0; i < nt; i++) {
     const p = sol.get(i); // копия — удаляем после чтения
     const v = p.view(); // (x,y,z)×3
     if (v.length >= 9) {
       out[o] = v[0]; out[o + 1] = v[1]; out[o + 2] = v[3];
       out[o + 3] = v[4]; out[o + 4] = v[6]; out[o + 5] = v[7];
+      triArea += Math.abs((v[3] - v[0]) * (v[7] - v[1]) - (v[6] - v[0]) * (v[4] - v[1])) / 2;
       o += 6;
     }
     p.delete();
   }
   sol.delete();
+  const want = Math.abs(regionArea);
+  if (Math.abs(triArea - want) > Math.max(1e-6, want * 1e-3)) {
+    console.warn(`clip.triangulate: триангулятор потерял дыры (S=${triArea.toFixed(2)} вместо ${want.toFixed(2)}) — фолбэк libtess`);
+    return null;
+  }
   out.length = o;
   return out;
 }

@@ -7,7 +7,7 @@ import type { BoardGeom } from './boardGeom';
 const DB = 'gv-geom-cache';
 const STORE = 'geom';
 const KEEP = 4; // записей: тяжёлая плата — десятки МБ, диск не раздуваем
-const ALGO_VERSION = 3; // менять при изменении алгоритма геометрии → инвалидация кэша
+const ALGO_VERSION = 4; // менять при изменении алгоритма геометрии → инвалидация кэша
 
 type Rec = { key: string; t: number; geom: BoardGeom };
 

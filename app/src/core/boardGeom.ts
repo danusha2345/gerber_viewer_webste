@@ -248,18 +248,17 @@ export function computeBoardGeom(opts: ComputeOpts): BoardGeom {
   };
 
   // треугольный суп слоя: триангуляция контуров (CCW заливки + CW дыры) на высоте z —
-  // в wasm (union+simplify+ear-clip, быстро); libtess остаётся страховкой на случай отказа.
-  // clean=true — контуры уже выход булевой операции (см. clip.triangulate)
-  const tessPositions = (contours: number[][], z: number, clean = false): Float32Array | null => {
+  // в wasm (union+ear-clip, быстро); libtess остаётся страховкой на случай отказа
+  const tessPositions = (contours: number[][], z: number): Float32Array | null => {
     if (!contours.length) return null;
-    const tris = triangulate(contours, undefined, clean) ?? tessellate(contours);
+    const tris = triangulate(contours) ?? tessellate(contours);
     if (tris.length < 6) return null;
     const pos = new Float32Array((tris.length / 2) * 3);
     for (let i = 0, j = 0; i < tris.length; i += 2, j += 3) { pos[j] = tris[i]; pos[j + 1] = tris[i + 1]; pos[j + 2] = z; }
     return pos;
   };
-  const addTess = (contours: number[][], z: number, mat: MatKey, role: string, holed?: boolean, clean = false) => {
-    const positions = tessPositions(contours, z, clean);
+  const addTess = (contours: number[][], z: number, mat: MatKey, role: string, holed?: boolean) => {
+    const positions = tessPositions(contours, z);
     if (positions) parts.push({ role, holed, mat, positions });
   };
   // слой с двумя вариантами (сверловка вкл/выкл): дырявый триангулируется честно, а
@@ -268,12 +267,12 @@ export function computeBoardGeom(opts: ComputeOpts): BoardGeom {
   // не задаём — меш виден при любом состоянии сверловки).
   const addTwoVariants = (solidRegion: Contours, z: number, mat: MatKey, role: string, clipHoles: Contours = holePolys) => {
     if (!solidRegion.length) return;
-    if (!clipHoles.length) { addTess(solidRegion, z, mat, role, undefined, true); return; }
+    if (!clipHoles.length) { addTess(solidRegion, z, mat, role); return; }
     const holed = safeC(() => difference(solidRegion, clipHoles), solidRegion);
-    const holedPos = tessPositions(holed, z, true);
+    const holedPos = tessPositions(holed, z);
     if (holedPos) parts.push({ role, holed: true, mat, positions: holedPos });
     const caps = safeC(() => intersection(solidRegion, clipHoles), []);
-    const capsPos = tessPositions(caps, z, true);
+    const capsPos = tessPositions(caps, z);
     let solidPos: Float32Array | null = null;
     if (holedPos && capsPos) {
       solidPos = new Float32Array(holedPos.length + capsPos.length);
@@ -336,7 +335,7 @@ export function computeBoardGeom(opts: ComputeOpts): BoardGeom {
   if (withBase) onProgress?.('3D: текстолит…');
   const plate = (withHoles: boolean): Float32Array => {
     const contours: Contours = withHoles ? [rectCCW(), ...holeFull] : [rectCCW()];
-    const tris = triangulate(contours, 0) ?? tessellate(contours);
+    const tris = triangulate(contours) ?? tessellate(contours);
     let wallEdges = 0;
     for (const c of contours) wallEdges += c.length / 2;
     const pos = new Float32Array((tris.length / 6) * 2 * 9 + wallEdges * 2 * 9);

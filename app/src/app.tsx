@@ -158,6 +158,9 @@ export function App() {
     setPlot3d(null);
     originalFile.current = null;
     setError(null);
+    setViewMode('2d');
+    setSide('top');
+    setIgnored([]);
   };
 
   const canCalc = !!result && result.metrics.length != null;

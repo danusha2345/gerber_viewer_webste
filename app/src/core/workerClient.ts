@@ -28,6 +28,15 @@ export class PcbWorker {
       if (m.ok) p.resolve(m.result);
       else p.reject(new Error(m.error));
     };
+    // краш воркера (не загрузился модуль и т.п.): иначе pending-promise висят вечно
+    // и UI остаётся с бесконечным спиннером
+    this.worker.onerror = (e: ErrorEvent) => this.rejectAll(new Error(e.message || 'Worker error'));
+    this.worker.onmessageerror = () => this.rejectAll(new Error('Worker message error'));
+  }
+
+  private rejectAll(err: Error) {
+    for (const p of this.pending.values()) p.reject(err);
+    this.pending.clear();
   }
 
   private call<T>(msg: Record<string, unknown>, transfer: Transferable[], onProgress?: (m: string) => void): Promise<T> {

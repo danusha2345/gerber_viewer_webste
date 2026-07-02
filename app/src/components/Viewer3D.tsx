@@ -132,6 +132,7 @@ export function Viewer3D({ plot3d, holes, viewBox, units, enabled, on2D }: Props
         };
         loop();
         const onResize = () => {
+          if (!mount.clientWidth || !mount.clientHeight) return; // скрытый контейнер → aspect NaN
           cw = mount.clientWidth; ch = mount.clientHeight; const aspect = cw / ch;
           if ((cam as import('three').OrthographicCamera).isOrthographicCamera) {
             const o = cam as import('three').OrthographicCamera; const hh = (o.top - o.bottom) / 2;

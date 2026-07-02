@@ -15,11 +15,17 @@ export function DropZone({ onFile }: { onFile: (f: File) => void }) {
   const DEMO_SAMPLE = 'Ruthie_V1R0_altium_2layer.zip';
   const SAMPLES = ['synthetic_2layer_50x30.zip', 'Ruthie_V1R0_altium_2layer.zip', 'heavy_imx8mp_som_6layer.zip'];
   const [loadingSample, setLoadingSample] = useState(false);
+  const [sampleError, setSampleError] = useState<string | null>(null);
   const loadSample = async (name: string) => {
     setLoadingSample(true);
+    setSampleError(null);
     try {
-      const blob = await (await fetch(`./test-data/${name}`)).blob();
+      const resp = await fetch(`./test-data/${name}`);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const blob = await resp.blob();
       onFile(new File([blob], name, { type: 'application/zip' }));
+    } catch (e) {
+      setSampleError(`Не удалось загрузить пример: ${e instanceof Error ? e.message : String(e)}`);
     } finally { setLoadingSample(false); }
   };
 
@@ -52,6 +58,7 @@ export function DropZone({ onFile }: { onFile: (f: File) => void }) {
           {loadingSample ? 'Загрузка примера…' : '📋 Открыть пример платы'}
         </button>
       </div>
+      {sampleError && <div class="row small muted" style="margin-top:8px;justify-content:center">{sampleError}</div>}
       {DEV && (
         <div class="row small muted" style="margin-top:10px;justify-content:center;flex-wrap:wrap">
           <span>примеры (dev):</span>

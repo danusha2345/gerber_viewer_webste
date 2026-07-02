@@ -1,30 +1,19 @@
 // Воркер: вся тяжёлая работа (распаковка zip, парсинг, рендер pcb-stackup, метрики)
 // вне главного потока — UI не блокируется даже на 100 МБ / 50 файлах.
+// Сама логика анализа — в analysis.ts (общая с Node-тестами).
 import './boot-polyfills';
 import JSZip from 'jszip';
-import { detectFile } from './detect';
-import { aggregateDrill } from './parse';
-import { buildStackup, type RenderLayer } from './render';
-import { computeMetrics } from './metrics';
+import { analyzeBoard, classifyFiles } from './analysis';
 import { plotLayer, type Plot3DData } from './plot3d';
-import type { AnalyzeResult, Detection, FileClass, LayerEntry, LayerSide, LayerType } from './types';
+import type { MappingEntry, UnzipLayer } from './analysis';
+import type { AnalyzeResult, Detection, LayerSide, LayerType } from './types';
+
+export type { MappingEntry, UnzipLayer } from './analysis';
 
 // --- протокол ---
-export interface UnzipLayer {
-  name: string;
-  detection: Detection;
-  cls: FileClass;
-}
 export interface UnzipResult {
   layers: UnzipLayer[];
   ignored: string[]; // файлы, не являющиеся gerber/drill (README/BOM и пр.)
-}
-export interface MappingEntry {
-  name: string;
-  type: LayerType;
-  side: LayerSide;
-  enabled: boolean;
-  order: number;
 }
 type Req =
   | { id: number; cmd: 'unzip'; buffer: ArrayBuffer }
@@ -45,70 +34,23 @@ async function doUnzip(buffer: ArrayBuffer, id: number): Promise<UnzipResult> {
   FILES = {};
   DET = {};
   const zip = await JSZip.loadAsync(buffer);
-  const entries: { name: string; entry: JSZip.JSZipObject }[] = [];
+  const raw: { path: string; entry: JSZip.JSZipObject }[] = [];
   zip.forEach((path, entry) => {
     if (entry.dir) return;
-    entries.push({ name: path.split('/').pop() || path, entry });
+    raw.push({ path, entry });
   });
-  post({ id, progress: `Распаковка ${entries.length} файлов…` });
+  post({ id, progress: `Распаковка ${raw.length} файлов…` });
 
-  const layers: UnzipLayer[] = [];
-  const ignored: string[] = [];
-  for (const { name, entry } of entries) {
-    const text = await entry.async('string');
-    const det = detectFile(name, text);
-    if (det.class === 'other') {
-      ignored.push(name);
-      continue;
-    }
-    FILES[name] = text;
-    DET[name] = det;
-    layers.push({ name, detection: det, cls: det.class });
-  }
-  return { layers, ignored };
+  const entries: { path: string; text: string }[] = [];
+  for (const { path, entry } of raw) entries.push({ path, text: await entry.async('string') });
+  const res = classifyFiles(entries);
+  FILES = res.texts;
+  DET = res.dets;
+  return { layers: res.layers, ignored: res.ignored };
 }
 
 async function doAnalyze(mapping: MappingEntry[], id: number): Promise<AnalyzeResult> {
-  post({ id, progress: 'Рендер платы…' });
-
-  // Контур ВСЕГДА в рендере (даже выключенный): он задаёт форму/габариты платы. Иначе при его
-  // переключении меняется bbox pcb-stackup (а с ним Y-флип-transform) → плата «скачет» в размере.
-  const forRender = mapping.filter((m) => FILES[m.name] != null && (m.enabled || m.type === 'outline'));
-  const renderLayers: RenderLayer[] = forRender.map((m) => ({
-    name: m.name,
-    text: FILES[m.name],
-    type: m.type,
-    side: m.side,
-  }));
-  const stackup = await buildStackup(renderLayers);
-
-  post({ id, progress: 'Парсинг сверловки…' });
-  const drillTexts = mapping
-    .filter((m) => m.type === 'drill' && FILES[m.name] != null)
-    .map((m) => FILES[m.name]);
-  const drill = await aggregateDrill(drillTexts);
-
-  // эффективные слои для метрик
-  const layerEntries: LayerEntry[] = mapping.map((m) => ({
-    name: m.name,
-    detection: DET[m.name],
-    cls: DET[m.name]?.class ?? 'gerber',
-    type: m.type,
-    side: m.side,
-    enabled: m.enabled,
-    order: m.order,
-  }));
-  const { metrics, warnings } = computeMetrics(layerEntries, stackup, drill);
-
-  return {
-    topSvg: stackup.topSvg,
-    bottomSvg: stackup.bottomSvg,
-    metrics,
-    warnings,
-    holes: drill.positions,
-    viewBox: stackup.viewBox,
-    units: stackup.units,
-  };
+  return analyzeBoard(FILES, DET, mapping, (msg) => post({ id, progress: msg }));
 }
 
 async function doPlot3d(mapping: MappingEntry[], id: number): Promise<Plot3DData> {

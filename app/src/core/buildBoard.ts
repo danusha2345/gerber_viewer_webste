@@ -99,6 +99,26 @@ export function buildBoard(opts: BuildOpts): BuiltBoard {
     }
     return out;
   };
+  // точки сегмента дорожки в мм (центрировано): line → 2 точки, arc → полилиния с шагом ARC
+  // (иначе дуги G02/G03 рисуются прямыми хордами и кривые дорожки искажаются)
+  const segPoints = (s: PathSeg, k: number): [number, number][] => {
+    const X = (v: number) => v * k - cx, Y = (v: number) => v * k - cy;
+    const p0: [number, number] = [X(s.start[0]), Y(s.start[1])];
+    const p1: [number, number] = [X(s.end[0]), Y(s.end[1])];
+    if (s.type !== 'arc') return [p0, p1];
+    const cax = X(s.center[0]), cay = Y(s.center[1]);
+    const a0 = Math.atan2(p0[1] - cay, p0[0] - cax);
+    let a1 = Math.atan2(p1[1] - cay, p1[0] - cax);
+    const r = s.radius * k;
+    const cwArc = (s.dir || '').toLowerCase() === 'cw' || s.sweep < 0;
+    if (cwArc && a1 > a0) a1 -= Math.PI * 2;
+    if (!cwArc && a1 < a0) a1 += Math.PI * 2;
+    const steps = Math.max(2, Math.min(64, Math.ceil((Math.abs(a1 - a0) * r) / ARC)));
+    const out: [number, number][] = [p0];
+    for (let i = 1; i <= steps; i++) { const a = a0 + (a1 - a0) * (i / steps); out.push([cax + r * Math.cos(a), cay + r * Math.sin(a)]); }
+    return out;
+  };
+
   const primContours = (prims: ToolPrim[], px: number, py: number, k: number): number[][] => {
     const X = (v: number) => v * k - cx, Y = (v: number) => v * k - cy;
     const out: number[][] = [];
@@ -144,11 +164,49 @@ export function buildBoard(opts: BuildOpts): BuiltBoard {
   const rectCCW = (): number[] => [-mmW / 2, -mmH / 2, mmW / 2, -mmH / 2, mmW / 2, mmH / 2, -mmW / 2, mmH / 2];
 
   // --- НАСТОЯЩАЯ булева геометрия слоя через polygon-clipping ---
+  // Координаты на сетку 1e-5 мм: float-шум от cos/sin рождает почти-вырожденные пересечения,
+  // на которых polygon-clipping падает («Unable to find segment in SweepLine tree»).
+  const snap = (v: number) => Math.round(v * 1e5) / 1e5;
   const toRing = (flat: number[]): [number, number][] => {
     const r: [number, number][] = [];
-    for (let i = 0; i + 1 < flat.length; i += 2) r.push([flat[i], flat[i + 1]]);
+    for (let i = 0; i + 1 < flat.length; i += 2) {
+      const x = snap(flat[i]), y = snap(flat[i + 1]);
+      const p = r[r.length - 1];
+      if (p && p[0] === x && p[1] === y) continue; // схлопнутые снапом дубли → вырожденные рёбра
+      r.push([x, y]);
+    }
     return r;
   };
+  // страховка от редких крашей polygon-clipping: вместо падения всего 3D — фолбэк
+  // (для union — простая конкатенация: NONZERO-тесселяция объединяет перекрытия сама)
+  const safeMP = (op: () => MultiPolygon, fallback: MultiPolygon): MultiPolygon => {
+    try { return op(); } catch { return fallback; }
+  };
+  // union с чанк-редукцией и бисекцией: на плотных платах union всего супа за раз падает
+  // («Unable to find segment in SweepLine tree») либо неподъёмно долог. Куски по CHUNK
+  // объединяются честно и сливаются попарно; при сбое бисекция изолирует ядовитое сочетание,
+  // в худшем случае кусок остаётся сырым (NONZERO-тесселяция дорисует перекрытия).
+  const CHUNK = 4096;
+  const unionSafe = (polys: MultiPolygon): MultiPolygon => {
+    if (!polys.length) return [];
+    if (polys.length > CHUNK) {
+      let acc: MultiPolygon = [];
+      for (let i = 0; i < polys.length; i += CHUNK) {
+        const part = unionSafe(polys.slice(i, i + CHUNK));
+        if (!acc.length) { acc = part; continue; }
+        try { acc = union(acc, part); } catch { acc = acc.concat(part); }
+      }
+      return acc;
+    }
+    try { return union(polys); } catch { /* бисекция ниже */ }
+    if (polys.length === 1) return polys;
+    const mid = polys.length >> 1;
+    const a = unionSafe(polys.slice(0, mid));
+    const b = unionSafe(polys.slice(mid));
+    try { return union(a, b); } catch { return a.concat(b); }
+  };
+  // отверстия как полигоны (для difference из готового региона меди/золота)
+  const holePolys: Polygon[] = holeCW.map((c) => [toRing(c)] as Polygon);
   const flatRing = (ring: [number, number][]): number[] => { const f: number[] = []; for (const p of ring) f.push(p[0], p[1]); return f; };
   const regionToContours = (mp: MultiPolygon): number[][] => {
     const out: number[][] = [];
@@ -158,8 +216,8 @@ export function buildBoard(opts: BuildOpts): BuiltBoard {
   // Регион слоя ПОСЛЕДОВАТЕЛЬНО по операциям image-tree: dark→union, clear→difference СТРОГО по порядку.
   // Порядок важен: дорожка/пятак, нарисованные dark ПОСЛЕ clear-зазора (типичный bottom-полив с термо-
   // антипадами), должны остаться. Наивное union(всех dark)−union(всех clear) их стирает → инверсия
-  // заливки и пропажа колец/дорожек на bottom. В конце вычитаем отверстия (holeRings).
-  const layerRegionMP = (tree: PlotObj[] | null, holeRings: number[][]): MultiPolygon => {
+  // заливки и пропажа колец/дорожек на bottom. Отверстия вычитаются на вызывающей стороне.
+  const layerRegionMP = (tree: PlotObj[] | null): MultiPolygon => {
     if (!tree) return [];
     const k = layerK(tree);
     const maxLen = Math.hypot(mmW, mmH);
@@ -172,8 +230,8 @@ export function buildBoard(opts: BuildOpts): BuiltBoard {
       const polys = run.filter((c) => c.length >= 6).map((c) => [toRing(c)] as Polygon);
       run = [];
       if (!polys.length) return;
-      if (polarity === 'clear') { if (region.length) region = difference(region, polys); }
-      else region = region.length ? union(region, polys) : union(polys);
+      if (polarity === 'clear') { if (region.length) region = safeMP(() => difference(region, polys), region); }
+      else region = unionSafe(region.length ? region.concat(polys) : polys);
     };
     for (const o of tree) {
       if (o.type === 'polarity') { const p = (o as { polarity: string }).polarity; if (p !== polarity) { flush(); polarity = p; } continue; }
@@ -186,22 +244,26 @@ export function buildBoard(opts: BuildOpts): BuiltBoard {
         const st = o as { width: number; path: PathSeg[] };
         const hw = Math.max((st.width || 0.12) * k, 0.06) / 2;
         for (const s of st.path) {
-          const x1 = s.start[0] * k - cx, y1 = s.start[1] * k - cy, x2 = s.end[0] * k - cx, y2 = s.end[1] * k - cy;
-          const dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy);
-          if (len > maxLen) continue;
-          if (len >= 1e-3) {
-            const nx = (-dy / len) * hw, ny = (dx / len) * hw;
-            run.push([x1 + nx, y1 + ny, x2 + nx, y2 + ny, x2 - nx, y2 - ny, x1 - nx, y1 - ny]);
+          const pts = segPoints(s, k);
+          for (let i = 0; i + 1 < pts.length; i++) {
+            const [x1, y1] = pts[i], [x2, y2] = pts[i + 1];
+            const dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy);
+            if (len > maxLen) continue;
+            if (len >= 1e-3) {
+              const nx = (-dy / len) * hw, ny = (dx / len) * hw;
+              run.push([x1 + nx, y1 + ny, x2 + nx, y2 + ny, x2 - nx, y2 - ny, x1 - nx, y1 - ny]);
+            }
           }
           // круглые концы/стыки (как круглая апертура Gerber) — иначе на изломах дорожки щели.
           // 14 граней: стыки крошечные, фасок не видно, зато polygon-clipping не тонет.
-          run.push(circle(x1, y1, hw, 14));
-          run.push(circle(x2, y2, hw, 14));
+          // Внутренние точки дуги не скругляем: шаг мелкий, щелей не видно.
+          const [fx, fy] = pts[0], [lx, ly] = pts[pts.length - 1];
+          run.push(circle(fx, fy, hw, 14));
+          run.push(circle(lx, ly, hw, 14));
         }
       }
     }
     flush();
-    if (holeRings.length && region.length) region = difference(region, holeRings.map((c) => [toRing(c)] as Polygon));
     return region;
   };
 
@@ -222,7 +284,6 @@ export function buildBoard(opts: BuildOpts): BuiltBoard {
   const strokeMesh = (tree: PlotObj[] | null, z: number, mat: import('three').Material): import('three').Mesh | null => {
     if (!tree) return null;
     const k = layerK(tree);
-    const X = (v: number) => v * k - cx, Y = (v: number) => v * k - cy;
     const geoms: import('three').BufferGeometry[] = [];
     const bxs = mmW / 2 + 1, bys = mmH / 2 + 1, maxLen = Math.hypot(mmW, mmH);
     for (const o of tree) {
@@ -230,16 +291,19 @@ export function buildBoard(opts: BuildOpts): BuiltBoard {
       const st = o as { width: number; path: PathSeg[] };
       const w = Math.max((st.width || 0.12) * k, 0.06);
       for (const s of st.path) {
-        const x1 = X(s.start[0]), y1 = Y(s.start[1]), x2 = X(s.end[0]), y2 = Y(s.end[1]);
-        const dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy);
-        if (len < 1e-3 || len > maxLen) continue;
-        if (Math.abs(x1) > bxs || Math.abs(y1) > bys || Math.abs(x2) > bxs || Math.abs(y2) > bys) continue;
-        const g = new THREE.PlaneGeometry(len, w);
-        g.rotateZ(Math.atan2(dy, dx)); g.translate((x1 + x2) / 2, (y1 + y2) / 2, z);
-        geoms.push(g);
-        // круглые концы/стыки — иначе на изломах шелка щели (как было у меди)
-        const c1 = new THREE.CircleGeometry(w / 2, 12); c1.translate(x1, y1, z); geoms.push(c1);
-        const c2 = new THREE.CircleGeometry(w / 2, 12); c2.translate(x2, y2, z); geoms.push(c2);
+        const pts = segPoints(s, k);
+        for (let i = 0; i + 1 < pts.length; i++) {
+          const [x1, y1] = pts[i], [x2, y2] = pts[i + 1];
+          const dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy);
+          if (len < 1e-3 || len > maxLen) continue;
+          if (Math.abs(x1) > bxs || Math.abs(y1) > bys || Math.abs(x2) > bxs || Math.abs(y2) > bys) continue;
+          const g = new THREE.PlaneGeometry(len, w);
+          g.rotateZ(Math.atan2(dy, dx)); g.translate((x1 + x2) / 2, (y1 + y2) / 2, z);
+          geoms.push(g);
+          // круглые концы/стыки — иначе на изломах шелка щели (как было у меди)
+          const c1 = new THREE.CircleGeometry(w / 2, 12); c1.translate(x1, y1, z); geoms.push(c1);
+          const c2 = new THREE.CircleGeometry(w / 2, 12); c2.translate(x2, y2, z); geoms.push(c2);
+        }
       }
     }
     if (!geoms.length) return null;
@@ -283,11 +347,12 @@ export function buildBoard(opts: BuildOpts): BuiltBoard {
     const tag = (m: import('three').Mesh | null, role: string) => { if (m) { m.userData.role = role; group.add(m); } };
     // holed=true → вариант со сквозными отверстиями (сверловка вкл); holed=false → сплошной (выкл)
     const tagH = (m: import('three').Mesh | null, role: string, holed: boolean) => { if (m) { m.userData.role = role; m.userData.holed = holed; group.add(m); } };
-    const maskOpenMP = mask ? layerRegionMP(mask, []) : []; // окна маски (MultiPolygon)
-    // медь = регион слоя (последовательно dark/clear) МИНУС отверстия. Два варианта: holed (с дырами,
-    // сверловка вкл) и solid (сплошной, выкл). Считаем ОДИН раз — переиспользуем для золота.
-    const cuHoled = copper ? layerRegionMP(copper, holeCW) : [];
-    const cuSolid = copper ? layerRegionMP(copper, []) : [];
+    const maskOpenMP = mask ? layerRegionMP(mask) : []; // окна маски (MultiPolygon)
+    // медь = регион слоя (последовательно dark/clear); union считаем ОДИН раз (это самая
+    // дорогая операция), отверстия — дешёвый difference от готовой базы. Два варианта:
+    // holed (с дырами, сверловка вкл) и solid (сплошной, выкл).
+    const cuSolid = copper ? layerRegionMP(copper) : [];
+    const cuHoled = cuSolid.length && holePolys.length ? safeMP(() => difference(cuSolid, holePolys), cuSolid) : cuSolid;
     if (copper) {
       tagH(tessMesh(regionToContours(cuHoled), z(0.012), cuMat), 'copper' + sd, true);
       tagH(tessMesh(regionToContours(cuSolid), z(0.012), cuMat), 'copper' + sd, false);
@@ -295,15 +360,15 @@ export function buildBoard(opts: BuildOpts): BuiltBoard {
     // золото ENIG = открытая медь = ПЕРЕСЕЧЕНИЕ окна маски и МЕДИ (НЕ всё окно: над подложкой, где меди
     // нет — напр. кольцо вокруг репера/пятака, — золота быть не должно, там видна подложка).
     if (mask && maskOpenMP.length) {
-      const cfHoled = cuHoled.length ? intersection(maskOpenMP, cuHoled) : [];
-      const cfSolid = cuSolid.length ? intersection(maskOpenMP, cuSolid) : [];
+      const cfSolid = cuSolid.length ? safeMP(() => intersection(maskOpenMP, cuSolid), []) : [];
+      const cfHoled = cfSolid.length && holePolys.length ? safeMP(() => difference(cfSolid, holePolys), cfSolid) : cfSolid;
       if (cfHoled.length) tagH(tessMesh(regionToContours(cfHoled), z(0.022), cfMat), 'mask' + sd, true);
       if (cfSolid.length) tagH(tessMesh(regionToContours(cfSolid), z(0.022), cfMat), 'mask' + sd, false);
     }
     // зелёная маска = bbox МИНУС окна (полигональное вычитание)
     if (mask) {
       const rectPoly: Polygon = [toRing(ccw(rectCCW()))];
-      const greenMP = maskOpenMP.length ? difference(rectPoly, maskOpenMP) : [rectPoly];
+      const greenMP = maskOpenMP.length ? safeMP(() => difference(rectPoly, maskOpenMP), [rectPoly]) : [rectPoly];
       tag(tessMesh(regionToContours(greenMP), z(0.034), maskMat()), 'mask' + sd);
     }
     // паста/шелк РАЗРЕЖЕНЫ (не покрывают отверстия) → holeCW НЕ добавляем: иначе одинокий

@@ -84,6 +84,51 @@ export function resolveDrillUnits(content: string, maxToolDiaRaw?: number): 'mm'
   return 'mm';
 }
 
+/** Карта имён по вендорским конвенциям (Altium/Protel, gEDA, Allegro .art, OrCAD) —
+ *  для этих схем авторитетнее whats-that-gerber (он их не знает и отдаёт 'drawing'). */
+function vendorName(filename: string): { type: LayerType; side: LayerSide; conf: 'high' | 'low' } | null {
+  const f = filename.toLowerCase();
+
+  // gEDA/PCB: <плата>.<роль>.gbr
+  const geda = f.match(/\.([a-z]+\d*)\.gbr$/);
+  if (geda) {
+    const r = geda[1];
+    if (r === 'front') return { type: 'copper', side: 'top', conf: 'high' };
+    if (r === 'back') return { type: 'copper', side: 'bottom', conf: 'high' };
+    if (/^group\d+$/.test(r)) return { type: 'copper', side: 'inner', conf: 'high' };
+    if (r === 'frontmask' || r === 'topmask') return { type: 'soldermask', side: 'top', conf: 'high' };
+    if (r === 'backmask' || r === 'bottommask') return { type: 'soldermask', side: 'bottom', conf: 'high' };
+    if (r === 'frontsilk' || r === 'topsilk') return { type: 'silkscreen', side: 'top', conf: 'high' };
+    if (r === 'backsilk' || r === 'bottomsilk') return { type: 'silkscreen', side: 'bottom', conf: 'high' };
+    if (r === 'frontpaste' || r === 'toppaste') return { type: 'solderpaste', side: 'top', conf: 'high' };
+    if (r === 'backpaste' || r === 'bottompaste') return { type: 'solderpaste', side: 'bottom', conf: 'high' };
+    if (r === 'outline') return { type: 'outline', side: 'all', conf: 'high' };
+    if (r === 'fab') return { type: 'drawing', side: 'all', conf: 'low' };
+  }
+
+  // Cadence Allegro: <плата>_<роль>.art
+  const art = f.match(/(?:^|[._-])([a-z]+\d*)\.art$/);
+  if (art) {
+    const r = art[1];
+    const lyr = r.match(/^lyr(\d+)$/);
+    // сторона lyrN уточняется пост-обработкой в classifyFiles (min→top, max→bottom)
+    if (lyr) return { type: 'copper', side: 'inner', conf: 'low' };
+    if (r === 'smc') return { type: 'soldermask', side: 'top', conf: 'high' };
+    if (r === 'sms') return { type: 'soldermask', side: 'bottom', conf: 'high' };
+    if (r === 'spc') return { type: 'solderpaste', side: 'top', conf: 'high' };
+    if (r === 'sps') return { type: 'solderpaste', side: 'bottom', conf: 'high' };
+    if (r === 'tslk' || r === 'ssc') return { type: 'silkscreen', side: 'top', conf: 'high' };
+    if (r === 'bslk' || r === 'sss') return { type: 'silkscreen', side: 'bottom', conf: 'high' };
+    if (/^(assy|fab)\d*$/.test(r)) return { type: 'drawing', side: 'all', conf: 'low' };
+  }
+
+  // OrCAD: чертежи сверловки/сборки (не данные) — иначе wtg принимает .drd за контур
+  // и габариты платы раздуваются рамкой/легендой чертежа
+  if (/\.(drd|ast|asb)$/.test(f)) return { type: 'drawing', side: 'all', conf: 'low' };
+
+  return altiumExt(filename);
+}
+
 /** Карта расширений Altium/Protel → тип/сторона слоя (для Altium-файлов авторитетна). */
 function altiumExt(filename: string): { type: LayerType; side: LayerSide; conf: 'high' | 'low' } | null {
   const m = filename.toLowerCase().match(/\.([a-z]+\d*)$/);
@@ -124,8 +169,8 @@ export function detectFile(filename: string, content: string): Detection {
   if (ff) {
     return { class: 'gerber', type: ff.type, side: ff.side, source: 'x2', confidence: 'high' };
   }
-  // Карта расширений Altium/Protel (для Altium-файлов авторитетнее whats-that-gerber)
-  const ax = altiumExt(filename);
+  // Вендорские конвенции имён (Altium/Protel, gEDA, Allegro, OrCAD) — авторитетнее whats-that-gerber
+  const ax = vendorName(filename);
   if (ax) return { class: 'gerber', type: ax.type, side: ax.side, source: 'filename', confidence: ax.conf };
   const wtg = whatsThatGerber([filename])[filename];
   if (wtg && wtg.type && wtg.type !== 'drill') {

@@ -200,7 +200,12 @@ export function computeBoardGeom(opts: ComputeOpts): BoardGeom {
     let polarity = 'dark';
     let run: number[][] = [];
     const flush = () => {
-      const polys = run.filter((c) => c.length >= 6);
+      // ВСЕ контуры супа — в CCW: fills из Gerber (G36) приходят с произвольной ориентацией,
+      // а NonZero-union в Clipper2 чувствителен к обходу — CW-полив поверх CCW-падов
+      // ВЗАИМНО УНИЧТОЖАЮТСЯ в перекрытии (медь «инвертируется»). martinez нормализовал
+      // полигоны сам, Clipper2 — нет. Cut-in дыры внутри одного контура нормализация
+      // не ломает (полный reverse сохраняет относительный обход перемычки).
+      const polys = run.filter((c) => c.length >= 6).map(ccw);
       run = [];
       if (!polys.length) return;
       if (polarity === 'clear') { if (region.length) region = safeC(() => difference(region, polys), region); }

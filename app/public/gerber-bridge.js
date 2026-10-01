@@ -24,7 +24,8 @@
  *       fileInput: 'form.wpcf7-form input[type="file"]', // файловое поле CF7 для архива
  *       round: { length: 1, width: 1, minDrill: 2 },     // знаков после запятой (опц.)
  *       onMetrics: null,   // function(metrics, fileName) — свой обработчик (опц.)
- *       onQuote:   null    // function(metrics, file, fileName) (опц.)
+ *       onReset:   null,   // function() — очистить состояние предыдущей заявки (опц.)
+ *       onQuote:   null    // function(metrics, file, fileName, attached) (опц.)
  *     });
  *   </script>
  */
@@ -55,9 +56,18 @@
     });
   }
 
+  function clearFile(cfg) {
+    var input = cfg.fileInput && document.querySelector(cfg.fileInput);
+    if (input) {
+      input.value = '';
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    return input;
+  }
+
   function injectFile(cfg, file, fileName) {
+    var input = clearFile(cfg); // при сбое не оставлять вручную выбранный старый ZIP
     if (!file || !cfg.fileInput) return false;
-    var input = document.querySelector(cfg.fileInput);
     if (!input) { console.warn('[GerberBridge] файловое поле CF7 не найдено:', cfg.fileInput); return false; }
     try {
       var f = (file instanceof File) ? file : new File([file], fileName || 'gerber.zip', { type: 'application/zip' });
@@ -70,6 +80,14 @@
       console.warn('[GerberBridge] не удалось положить файл в CF7:', e);
       return false;
     }
+  }
+
+  function resetQuote(cfg) {
+    Object.keys(cfg.fields || {}).forEach(function (key) {
+      setFieldValue(document.querySelector(cfg.fields[key]), '');
+    });
+    clearFile(cfg);
+    if (typeof cfg.onReset === 'function') cfg.onReset();
   }
 
   function init(cfg) {
@@ -85,14 +103,18 @@
         case 'gerber-viewer:ready':
           if (typeof cfg.onReady === 'function') cfg.onReady();
           break;
+        case 'gerber-viewer:reset':
+          resetQuote(cfg);
+          break;
         case 'gerber-viewer:metrics':                   // живое превью после анализа
+          resetQuote(cfg); // preview новой платы не должен сохранять ZIP предыдущей заявки
           fillFields(cfg, d.metrics || {});
           if (typeof cfg.onMetrics === 'function') cfg.onMetrics(d.metrics, d.fileName);
           break;
         case 'gerber-viewer:quote':                     // кнопка «Рассчитать стоимость»
           fillFields(cfg, d.metrics || {});
-          injectFile(cfg, d.file, d.fileName);
-          if (typeof cfg.onQuote === 'function') cfg.onQuote(d.metrics, d.file, d.fileName);
+          var attached = injectFile(cfg, d.file, d.fileName);
+          if (typeof cfg.onQuote === 'function') cfg.onQuote(d.metrics, d.file, d.fileName, attached);
           break;
       }
     });

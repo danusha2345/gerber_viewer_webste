@@ -6,7 +6,7 @@ import * as plNs from '@sctg/gerber-plotter';
 const gerberParser = (((gpNs as Record<string, unknown>).default ?? gpNs) as
   (opts: { filetype?: 'gerber' | 'drill' }) => NodeJS.ReadWriteStream);
 const plotterFactory = (((plNs as Record<string, unknown>).default ?? plNs) as
-  () => NodeJS.ReadWriteStream);
+  (opts?: { plotAsOutline?: boolean }) => NodeJS.ReadWriteStream);
 
 export type Pt = [number, number];
 export type PathSeg =
@@ -17,7 +17,8 @@ export type ToolPrim =
   | { type: 'rect'; cx: number; cy: number; width: number; height: number; r?: number }
   | { type: 'poly'; points: Pt[] }
   | { type: 'ring'; cx: number; cy: number; r: number; width: number }
-  | { type: 'clip'; shape: ToolPrim[]; clip: ToolPrim[] };
+  | { type: 'clip'; shape: ToolPrim[]; clip: ToolPrim | ToolPrim[] }
+  | { type: 'layer'; polarity: 'dark' | 'clear'; box: number[] };
 export type PlotObj =
   | { type: 'shape'; tool: string; shape: ToolPrim[] }
   | { type: 'pad'; tool: string; x: number; y: number }
@@ -41,10 +42,10 @@ export interface Plot3DData {
 }
 
 /** Плоттинг одного файла слоя в image-tree. */
-export function plotLayer(content: string, filetype: 'gerber' | 'drill'): Promise<PlotObj[]> {
+export function plotLayer(content: string, filetype: 'gerber' | 'drill', outline = false): Promise<PlotObj[]> {
   return new Promise((resolve, reject) => {
     const parser = gerberParser({ filetype });
-    const plotter = plotterFactory();
+    const plotter = plotterFactory(outline ? { plotAsOutline: true } : undefined);
     const out: PlotObj[] = [];
     parser.on('error', reject);
     plotter.on('error', reject);

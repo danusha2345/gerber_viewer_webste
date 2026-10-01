@@ -4,7 +4,7 @@ import { assembleBoard, type BuiltBoard } from '../core/buildBoard';
 
 /** начальный кадр 2D (продолжение вида SVG-вьювера): смещение центра от центра платы
  *  в мм (y вверх) + высота кадра в мм */
-export interface InitView2D { dx: number; dy: number; hMM: number; }
+export interface InitView2D { dx: number; dy: number; wMM: number; hMM: number; }
 
 interface Props {
   /** готовая геометрия из воркера (null → ещё считается, показываем progress) */
@@ -20,6 +20,7 @@ interface Props {
   onMode: (m: '2d' | '3d') => void;
   onSide: (s: 'top' | 'bottom') => void;
   onExport: () => void;
+  onError?: (message: string) => void;
 }
 
 const BG: Record<string, number> = { graphite: 0x0e1726, white: 0xf2f4f8, gray: 0x808691, black: 0x000000 };
@@ -39,7 +40,7 @@ interface GlApi {
 // пан/зум меняют ТОЛЬКО матрицу камеры → 60 fps, идеальная резкость на любом масштабе,
 // ноль перерисовок геометрии (в отличие от SVG, где смена viewBox перерисовывала всё).
 // Кадры рисуются ПО ТРЕБОВАНИЮ (движение камеры/смена фона/слоёв) — без нагрузки в простое.
-export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMode, onSide, onExport }: Props) {
+export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMode, onSide, onExport, onError }: Props) {
   const mountRef = useRef<HTMLDivElement>(null);
   const apiRef = useRef<GlApi | null>(null);
   const builtRef = useRef<BuiltBoard | null>(null);
@@ -81,6 +82,7 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
         const built = assembleBoard(THREE, geom);
         if (cancelled) { built.dispose(); return; }
         builtRef.current = built;
+        cleanup = () => { built.dispose(); builtRef.current = null; };
         built.setVisible(enabledRef.current); // начальная видимость
 
         let cw = mount.clientWidth || 800, ch = mount.clientHeight || 600;
@@ -97,6 +99,10 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
 
         // logarithmicDepthBuffer убирает z-fighting между близкими плоскими слоями (мерцание)
         const renderer = new THREE.WebGLRenderer({ antialias: true, logarithmicDepthBuffer: true });
+        cleanup = () => {
+          built.dispose(); builtRef.current = null;
+          renderer.dispose(); renderer.domElement.remove(); apiRef.current = null;
+        };
         const dpr = Math.min(devicePixelRatio || 1, 2);
         renderer.setPixelRatio(dpr); renderer.setSize(cw, ch);
         mount.appendChild(renderer.domElement);
@@ -108,10 +114,18 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
         const FOV = 45, tanHalf = Math.tan(((FOV * Math.PI) / 180) / 2);
         // половина высоты орто-кадра 2D при zoom=1 — плата вписана с полем 5%
         const fitHalfH = () => Math.max(mmH, mmW / (cw / ch)) * 0.525;
+        // Запас для перспективы и наклона: diag не гарантирует fit вытянутой платы.
+        const fit3dDistance = () => Math.max(mmH, mmW / (cw / ch)) * 0.6 / tanHalf + thickness;
+        const fit3dPosition = () => {
+          const distance = fit3dDistance();
+          return [0, distance * Math.cos(Math.PI / 18), distance * Math.sin(Math.PI / 18)] as const;
+        };
 
         let cam: import('three').PerspectiveCamera | import('three').OrthographicCamera =
           new THREE.PerspectiveCamera(FOV, cw / ch, 0.05, diag * 40);
-        let controls = new OrbitControls(cam, renderer.domElement);
+        let controls: import('three/addons/controls/OrbitControls.js').OrbitControls<
+          import('three').PerspectiveCamera | import('three').OrthographicCamera
+        > = new OrbitControls(cam, renderer.domElement);
         let curMode: '2d' | '3d' = '3d';
 
         const tune3d = () => {
@@ -176,7 +190,7 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
             const next = new THREE.PerspectiveCamera(FOV, aspect, 0.05, diag * 40);
             // по умолчанию — вид СВЕРХУ (почти как 2D), лёгкий наклон ~10° чтобы читался объём
             if (cam3d.current) { next.position.set(...cam3d.current.pos); next.zoom = cam3d.current.zoom; }
-            else next.position.set(0, diag * 0.85, diag * 0.15);
+            else next.position.set(...fit3dPosition());
             next.updateProjectionMatrix();
             swapControls(next); tune3d();
             if (cam3d.current) controls.target.set(...cam3d.current.tgt);
@@ -199,7 +213,10 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
             // первый вход: продолжить кадр SVG-вьювера (без скачка вида при подмене)
             const iv = initViewRef.current;
             tgt = new THREE.Vector3(iv.dx, 0, -iv.dy); // мм платы (y вверх) → мир (group повёрнут на -90° по X)
-            zoom = Math.max(0.15, Math.min(20000, (hh * 2) / Math.max(iv.hMM, 0.01)));
+            const homeView = Math.abs(iv.dx) < 1e-4 && Math.abs(iv.dy) < 1e-4
+              && Math.abs(iv.wMM - mmW) < 1e-4 && Math.abs(iv.hMM - mmH) < 1e-4;
+            const visibleHeight = Math.max(iv.hMM, iv.wMM / aspect, 0.01) * (homeView ? 1.05 : 1);
+            zoom = Math.max(0.15, Math.min(20000, (hh * 2) / visibleHeight));
           }
           initViewRef.current = null;
           tgt.y = 0;
@@ -221,7 +238,12 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
             cam.zoom = 1; cam.updateProjectionMatrix();
           } else {
             controls.target.set(0, 0, 0);
-            cam.position.set(0, diag * 0.85, diag * 0.15);
+            cam.position.set(...fit3dPosition());
+            if ((cam as import('three').OrthographicCamera).isOrthographicCamera) {
+              const o = cam as import('three').OrthographicCamera;
+              const hh = Math.max(mmH, mmW / (cw / ch)) * 0.6;
+              o.left = -hh * cw / ch; o.right = hh * cw / ch; o.top = hh; o.bottom = -hh;
+            }
             cam.zoom = 1; cam.updateProjectionMatrix();
           }
           controls.update(); saveCam(); invalidate();
@@ -236,7 +258,7 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
           cam.position.set(...cam3d.current.pos);
           controls.target.set(...cam3d.current.tgt);
           cam.zoom = cam3d.current.zoom; cam.updateProjectionMatrix(); controls.update();
-        } else { cam.position.set(0, diag * 0.85, diag * 0.15); controls.update(); }
+        } else { cam.position.set(...fit3dPosition()); controls.update(); }
 
         apiRef.current = {
           setBg: (c) => { scene.background = new THREE.Color(c); invalidate(); },
@@ -254,7 +276,6 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
           headTarget.position.copy(controls.target); headTarget.updateMatrixWorld();
           renderer.render(scene, cam);
         };
-        loop();
         const onResize = () => {
           if (!mount.clientWidth || !mount.clientHeight) return; // скрытый контейнер → aspect NaN
           cw = mount.clientWidth; ch = mount.clientHeight; const aspect = cw / ch;
@@ -276,8 +297,14 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
           built.dispose(); builtRef.current = null;
           renderer.dispose(); renderer.domElement.remove(); apiRef.current = null;
         };
+        loop(); // cleanup уже готов даже при ошибке первого render
       } catch (e) {
-        if (!cancelled) setStatus('Ошибка 3D: ' + (e instanceof Error ? e.message : String(e)));
+        cleanup();
+        if (!cancelled) {
+          const message = e instanceof Error ? e.message : String(e);
+          if (onError) onError(message);
+          else setStatus('Ошибка 3D: ' + message);
+        }
       }
     })();
     return () => { cancelled = true; cleanup(); };

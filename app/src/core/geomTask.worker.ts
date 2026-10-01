@@ -4,7 +4,7 @@
 // (окна маски ∩ медь) родитель пересылает cuSolid из медной задачи в масочную той же
 // стороны — причём регион уходит сразу после union, до тесселяции меди.
 import './boot-polyfills';
-import { plotLayer, type Plot3DData } from './plot3d';
+import { plotLayer, type Plot3DData, type PlotObj } from './plot3d';
 import { initClip, type Contours } from './clip';
 import { computeBoardGeom, type GeomScope } from './boardGeom';
 
@@ -16,6 +16,7 @@ export interface GeomTaskParams {
   viewBox: [number, number, number, number] | null;
   units: 'mm' | 'in';
   thickness: number;
+  outline: PlotObj[] | null;
 }
 
 const w = self as unknown as Worker;
@@ -29,11 +30,11 @@ self.onmessage = async (e: MessageEvent<GeomTaskParams | { cuSolid: Contours }>)
     const clipReady = initClip(); // wasm грузится параллельно с плоттингом
     const sdRu = msg.side === 'top' ? 'верх' : 'низ';
     const top = msg.side === 'top';
-    const plot = (text?: string) => (text != null ? plotLayer(text, 'gerber').catch(() => null) : Promise.resolve(null));
+    const plot = (text?: string) => (text != null ? plotLayer(text, 'gerber') : Promise.resolve(null));
     const data: Plot3DData = {
       copperTop: null, copperBottom: null, maskTop: null, maskBottom: null,
       silkTop: null, silkBottom: null, pasteTop: null, pasteBottom: null,
-      outline: null, units: msg.units,
+      outline: msg.outline, units: msg.units,
     };
     let scope: GeomScope;
     let cuSolid: Contours | undefined;

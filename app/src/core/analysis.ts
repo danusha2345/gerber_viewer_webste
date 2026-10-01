@@ -47,7 +47,23 @@ export function classifyFiles(entries: { path: string; text: string }[]): Classi
     layers.push({ name, detection: det, cls: det.class });
   }
   fixAllegroSides(layers);
+  fixNumberedSides(layers);
   return { layers, ignored, texts, dets };
+}
+
+// Legacy EKF-style l0.grb…lN.grb: l0 solder/bottom, l1 component/top, остальные inner.
+// Это low-confidence filename convention; X2 всегда авторитетнее имён.
+function fixNumberedSides(layers: UnzipLayer[]): void {
+  const series = layers.map((l) => ({ l, m: l.name.match(/(?:^|\/)l(\d+)\.grb$/i) }))
+    .filter((x): x is { l: UnzipLayer; m: RegExpMatchArray } => !!x.m && x.l.detection.type === 'copper');
+  if (series.length < 2 || series.some((x) => x.l.detection.source !== 'filename')) return;
+  const ns = series.map((x) => Number(x.m[1]));
+  const max = Math.max(...ns);
+  if (Math.min(...ns) !== 0 || new Set(ns).size !== max + 1) return;
+  for (const { l, m } of series) {
+    const n = Number(m[1]);
+    l.detection.side = n === 0 ? 'bottom' : n === 1 ? 'top' : 'inner';
+  }
 }
 
 // Allegro lyrN.art: номер слоя известен, сторона — нет (per-file). По всей серии
@@ -61,6 +77,7 @@ function fixAllegroSides(layers: UnzipLayer[]): void {
   const min = Math.min(...ns), max = Math.max(...ns);
   for (const x of series) {
     const n = parseInt(x.m[1], 10);
+    if (x.l.detection.source !== 'filename') continue;
     if (n === min) x.l.detection.side = 'top';
     else if (n === max) x.l.detection.side = 'bottom';
   }

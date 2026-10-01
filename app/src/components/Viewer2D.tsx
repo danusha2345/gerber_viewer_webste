@@ -10,6 +10,7 @@ interface Props {
   onSide: (s: 'top' | 'bottom') => void;
   onExport: () => void;
   on3D: () => void;
+  can3D?: boolean;
   /** текущий кадр (координаты viewBox) — чтобы GL-вьювер продолжил вид с того же места */
   onViewChange?: (v: { x: number; y: number; w: number; h: number }) => void;
 }
@@ -28,7 +29,7 @@ const BG2D: Record<string, string> = {
 // На тяжёлых платах каждая смена viewBox = полная перерисовка SVG (сотни мс) → жест
 // ведём CSS-transform'ом обёртки (GPU-композитинг, плавно), а настоящий viewBox
 // коммитим с дебаунсом после остановки жеста — тогда снова резкий вектор.
-export function Viewer2D({ topSvg, bottomSvg, side, viewBox, onSide, onExport, on3D, onViewChange }: Props) {
+export function Viewer2D({ topSvg, bottomSvg, side, viewBox, onSide, onExport, on3D, onViewChange, can3D = true }: Props) {
   const stageRef = useRef<HTMLDivElement>(null);
   const boxRef = useRef<HTMLDivElement | null>(null); // обёртка SVG для transform-жеста
   const svgRef = useRef<SVGSVGElement | null>(null);
@@ -87,7 +88,8 @@ export function Viewer2D({ topSvg, bottomSvg, side, viewBox, onSide, onExport, o
 
   const fit = () => {
     if (home.current) {
-      view.current = { ...home.current };
+      const h = home.current;
+      view.current = { x: h.x - h.w * 0.025, y: h.y - h.h * 0.025, w: h.w * 1.05, h: h.h * 1.05 };
       commit();
     }
   };
@@ -190,7 +192,7 @@ export function Viewer2D({ topSvg, bottomSvg, side, viewBox, onSide, onExport, o
           <button class={side === 'top' ? 'on' : ''} onClick={() => onSide('top')}>Верх</button>
           <button class={side === 'bottom' ? 'on' : ''} onClick={() => onSide('bottom')}>Низ</button>
         </div>
-        <button title="3D-просмотр" onClick={on3D}>3D</button>
+        <button title="3D-просмотр" disabled={!can3D} onClick={on3D}>3D</button>
         <button title="Уменьшить" onClick={() => zoomBy(1 / 1.4)}>−</button>
         <button title="Увеличить" onClick={() => zoomBy(1.4)}>+</button>
         <button title="Вписать" onClick={fit}>⤢</button>

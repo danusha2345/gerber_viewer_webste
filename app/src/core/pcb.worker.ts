@@ -4,10 +4,11 @@
 import './boot-polyfills';
 import JSZip from 'jszip';
 import { analyzeBoard, classifyFiles } from './analysis';
-import { plotLayer, type Plot3DData } from './plot3d';
+import { plotLayer, type Plot3DData, type PlotObj } from './plot3d';
 import { computeBoardGeom, type BoardGeom, type GeomPart } from './boardGeom';
 import { initClip, type Contours } from './clip';
 import { cacheGet, cachePut, geomCacheKey } from './geomCache';
+import { indexGeometry } from './indexGeometry';
 import type { GeomTaskParams } from './geomTask.worker';
 import type { MappingEntry, UnzipLayer } from './analysis';
 import type { AnalyzeResult, Detection, LayerSide, LayerType } from './types';
@@ -65,12 +66,13 @@ async function doAnalyze(mapping: MappingEntry[], id: number): Promise<AnalyzeRe
 }
 
 type SideTexts = { copper?: string; mask?: string; silk?: string; paste?: string };
-type BoardTexts = { top: SideTexts; bottom: SideTexts };
+type BoardTexts = { top: SideTexts; bottom: SideTexts; outline?: string };
 type GeomCommon = {
   holes: { x: number; y: number; d: number }[];
   viewBox: [number, number, number, number] | null;
   units: 'mm' | 'in';
   thickness: number;
+  outline: PlotObj[] | null;
 };
 
 const emptyTrees = (units: 'mm' | 'in'): Plot3DData => ({
@@ -110,7 +112,7 @@ async function buildParallel(texts: BoardTexts, common: GeomCommon, clipReady: P
     }
     const partsArr = await Promise.all(tasks);
     await clipReady;
-    const base = computeBoardGeom({ data: emptyTrees(common.units), scope: 'base', ...common, onProgress });
+    const base = computeBoardGeom({ data: { ...emptyTrees(common.units), outline: common.outline }, scope: 'base', ...common, onProgress });
     return { ...base, parts: [...base.parts, ...partsArr.flat()] };
   } finally {
     workers.forEach((w) => w.terminate()); // и по успеху, и по сбою (иначе mask-задача ждёт cuSolid вечно)
@@ -120,13 +122,13 @@ async function buildParallel(texts: BoardTexts, common: GeomCommon, clipReady: P
 // фолбэк (вложенные воркеры недоступны / задача упала): плоттинг и геометрия целиком здесь
 async function buildLocal(texts: BoardTexts, common: GeomCommon, clipReady: Promise<void>, onProgress: (m: string) => void): Promise<BoardGeom> {
   onProgress('Плоттинг слоёв…');
-  const plot = (text?: string) => (text != null ? plotLayer(text, 'gerber').catch(() => null) : Promise.resolve(null));
+  const plot = (text?: string) => (text != null ? plotLayer(text, 'gerber') : Promise.resolve(null));
   const [copperTop, copperBottom, maskTop, maskBottom, silkTop, silkBottom, pasteTop, pasteBottom] = await Promise.all([
     plot(texts.top.copper), plot(texts.bottom.copper), plot(texts.top.mask), plot(texts.bottom.mask),
     plot(texts.top.silk), plot(texts.bottom.silk), plot(texts.top.paste), plot(texts.bottom.paste),
   ]);
   await clipReady;
-  const data: Plot3DData = { ...emptyTrees(common.units), copperTop, copperBottom, maskTop, maskBottom, silkTop, silkBottom, pasteTop, pasteBottom };
+  const data: Plot3DData = { ...emptyTrees(common.units), copperTop, copperBottom, maskTop, maskBottom, silkTop, silkBottom, pasteTop, pasteBottom, outline: common.outline };
   return computeBoardGeom({ data, ...common, onProgress });
 }
 
@@ -145,27 +147,48 @@ async function doBuild3d(p: Build3DParams, id: number): Promise<{ result: BoardG
     silk: text(find('silkscreen', side)),
     paste: text(find('solderpaste', side)),
   });
-  const texts: BoardTexts = { top: sideTexts('top'), bottom: sideTexts('bottom') };
+  const texts: BoardTexts = {
+    top: sideTexts('top'), bottom: sideTexts('bottom'),
+    outline: text(mapping.find((m) => m.type === 'outline' && FILES[m.name] != null)?.name),
+  };
 
   const boardK = units === 'in' ? 25.4 : 1;
   const vb = viewBox ?? [0, 0, 100000, 80000];
   const mmW = (vb[2] / 1000) * boardK || 100;
   const mmH = (vb[3] / 1000) * boardK || 80;
   const thickness = Math.max(0.8, Math.min(mmW, mmH) * 0.016);
-  const common: GeomCommon = { holes, viewBox, units, thickness };
 
   // кэш готовой геометрии: та же плата (тексты слоёв + отверстия + габариты) — мгновенно
   const cacheKey = await geomCacheKey([texts, holes, viewBox, units, thickness]);
   if (cacheKey) {
     const cached = await cacheGet(cacheKey);
-    if (cached) return { result: cached, transfer: cached.parts.map((pt) => pt.positions.buffer as Transferable) };
+    if (cached) return { result: cached, transfer: geomTransfers(cached) };
   }
 
   const clipReady = initClip(); // wasm Clipper2 грузится параллельно с плоттингом
+  // Тот же outline-плоттинг, что у pcb-stackup в SVG: сегменты соединяются по концам,
+  // микрозазоры до 0,00011 мм закрываются. Дерево небольшое — парсим один раз для всех задач.
+  const outline = texts.outline != null ? await plotLayer(texts.outline, 'gerber', true).catch(() => null) : null;
+  const common: GeomCommon = { holes, viewBox, units, thickness, outline };
   const geom = await buildParallel(texts, common, clipReady, onProgress)
     .catch(() => buildLocal(texts, common, clipReady, onProgress));
+  // Хэш и нормали строятся вне UI; кэш и transfer содержат уже компактные буферы.
+  for (const part of geom.parts) {
+    const indexed = indexGeometry(part.positions);
+    if (indexed) Object.assign(part, indexed);
+  }
   if (cacheKey) await cachePut(cacheKey, geom); // клон происходит при put() — ДО передачи буферов
-  return { result: geom, transfer: geom.parts.map((pt) => pt.positions.buffer as Transferable) };
+  return { result: geom, transfer: geomTransfers(geom) };
+}
+
+function geomTransfers(geom: BoardGeom): Transferable[] {
+  const buffers = new Set<Transferable>();
+  for (const part of geom.parts) {
+    buffers.add(part.positions.buffer as Transferable);
+    if (part.normals) buffers.add(part.normals.buffer as Transferable);
+    if (part.indices) buffers.add(part.indices.buffer as Transferable);
+  }
+  return [...buffers];
 }
 
 self.onmessage = async (e: MessageEvent<Req>) => {

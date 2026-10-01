@@ -1,6 +1,6 @@
 // Сборка THREE-мешей платы из готовой геометрии (BoardGeom), посчитанной в воркере
 // (см. boardGeom.ts / computeBoardGeom). Здесь только лёгкая часть: BufferGeometry из
-// транcфернутых Float32Array, материалы, InstancedMesh стволов — UI не блокируется.
+// транcфернутых Float32Array, материалы и InstancedMesh стволов.
 import type { BoardGeom, MatKey } from './boardGeom';
 
 type THREENS = typeof import('three');
@@ -37,7 +37,13 @@ export function assembleBoard(THREE: THREENS, geom: BoardGeom): BuiltBoard {
   for (const part of geom.parts) {
     const g = track(new THREE.BufferGeometry());
     g.setAttribute('position', new THREE.BufferAttribute(part.positions, 3));
-    g.computeVertexNormals();
+    if (part.indices && part.normals) {
+      // Индексирование и flat normals уже рассчитаны в Worker, здесь только обёртки.
+      g.setAttribute('normal', new THREE.BufferAttribute(part.normals, 3));
+      g.setIndex(new THREE.BufferAttribute(part.indices, 1));
+    } else {
+      g.computeVertexNormals();
+    }
     const mesh = new THREE.Mesh(g, mats[part.mat]);
     mesh.userData.role = part.role;
     if (part.holed != null) mesh.userData.holed = part.holed;
@@ -51,7 +57,7 @@ export function assembleBoard(THREE: THREENS, geom: BoardGeom): BuiltBoard {
     // 96 граней: геометрия ОДНА на все стволы (InstancedMesh) — гладкая даже у крупных отверстий на зуме
     const cyl = track(new THREE.CylinderGeometry(1, 1, geom.thickness * 1.06, 96, 1, true)); cyl.rotateX(Math.PI / 2);
     const barMat = track(new THREE.MeshStandardMaterial({ color: COL.barrel, roughness: 0.5, metalness: 0.7, side: THREE.DoubleSide }));
-    const inst = new THREE.InstancedMesh(cyl, barMat, geom.barrels.length);
+    const inst = track(new THREE.InstancedMesh(cyl, barMat, geom.barrels.length));
     const m = new THREE.Matrix4();
     geom.barrels.forEach((b, i) => { m.makeScale(b.r, b.r, 1); m.setPosition(b.x, b.y, 0); inst.setMatrixAt(i, m); });
     inst.instanceMatrix.needsUpdate = true;

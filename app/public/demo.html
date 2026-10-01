@@ -70,13 +70,17 @@
       },
       fileInput: 'form.wpcf7-form input[type="file"]',
       round: { length: 1, width: 1, minDrill: 2 },
-      onReady: function () { document.getElementById('status').innerHTML = '<span class="ok">Вьювер готов ✓</span>'; },
+      onReady: function () { document.getElementById('status').textContent = 'Вьювер готов ✓'; },
+      onReset: function () {
+        document.getElementById('status').textContent = 'Ожидание расчёта…';
+        document.getElementById('file-status').textContent = 'Файл не прикреплён';
+      },
       onMetrics: function (m) { document.getElementById('status').textContent = 'Метрики получены: ' + JSON.stringify(m); },
-      onQuote: function (m, file) {
-        document.getElementById('status').innerHTML = '<span class="ok">Расчёт получен ✓</span> ' + JSON.stringify(m);
-        document.getElementById('file-status').innerHTML = file
-          ? '<span class="ok">Файл прикреплён ✓</span> ' + (file.name || 'gerber.zip') + ' (' + Math.round((file.size || 0) / 1024) + ' КБ)'
-          : 'Файл не получен';
+      onQuote: function (m, file, fileName, attached) {
+        document.getElementById('status').textContent = 'Расчёт получен ✓ ' + JSON.stringify(m);
+        document.getElementById('file-status').textContent = attached && file
+          ? 'Файл прикреплён ✓ ' + (file.name || 'gerber.zip') + ' (' + Math.round((file.size || 0) / 1024) + ' КБ)'
+          : 'Файл не прикреплён — выберите ZIP вручную';
       }
     });
   </script>

@@ -13,6 +13,7 @@ export class PcbWorker {
   private worker: Worker;
   private seq = 0;
   private pending = new Map<number, Pending>();
+  private disposed = false;
 
   constructor() {
     this.worker = new Worker(new URL('./pcb.worker.ts', import.meta.url), { type: 'module' });
@@ -30,8 +31,14 @@ export class PcbWorker {
     };
     // краш воркера (не загрузился модуль и т.п.): иначе pending-promise висят вечно
     // и UI остаётся с бесконечным спиннером
-    this.worker.onerror = (e: ErrorEvent) => this.rejectAll(new Error(e.message || 'Worker error'));
-    this.worker.onmessageerror = () => this.rejectAll(new Error('Worker message error'));
+    this.worker.onerror = (e: ErrorEvent) => this.fail(new Error(e.message || 'Worker error'));
+    this.worker.onmessageerror = () => this.fail(new Error('Worker message error'));
+  }
+
+  private fail(err: Error) {
+    this.disposed = true;
+    this.worker.terminate();
+    this.rejectAll(err);
   }
 
   private rejectAll(err: Error) {
@@ -40,10 +47,15 @@ export class PcbWorker {
   }
 
   private call<T>(msg: Record<string, unknown>, transfer: Transferable[], onProgress?: (m: string) => void): Promise<T> {
+    if (this.disposed) return Promise.reject(new Error('Worker disposed'));
     const id = ++this.seq;
     return new Promise<T>((resolve, reject) => {
       this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, onProgress });
-      this.worker.postMessage({ id, ...msg }, transfer);
+      try { this.worker.postMessage({ id, ...msg }, transfer); }
+      catch (err) {
+        this.pending.delete(id);
+        reject(err);
+      }
     });
   }
 
@@ -62,7 +74,7 @@ export class PcbWorker {
   }
 
   dispose() {
-    this.worker.terminate();
-    this.pending.clear();
+    if (this.disposed) return;
+    this.fail(new Error('Worker disposed'));
   }
 }

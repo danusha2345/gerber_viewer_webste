@@ -58,6 +58,17 @@ const check = (label, cond, detail) => {
 };
 const near = (a, b, tol) => a != null && Math.abs(a - b) <= tol;
 
+// Номерная legacy-серия — только low-confidence эвристика, не замена X2.
+const minimalGerber = '%FSLAX24Y24*%\n%MOMM*%\n%ADD10C,1*%\nD10*\nX000000Y000000D03*\nM02*';
+const numbered = classifyFiles(Array.from({ length: 6 }, (_, i) => ({ path: `l${i}.grb`, text: minimalGerber })));
+check('l0…l5: шесть медных слоёв', numbered.layers.every((l) => l.detection.type === 'copper'));
+check('legacy l0 solder/bottom, l1 component/top, l2…l5 inner', numbered.layers.map((l) => l.detection.side).join(',') === 'bottom,top,inner,inner,inner,inner');
+check('legacy имена требуют проверки маппинга', numbered.layers.every((l) => l.detection.confidence === 'low'));
+const incomplete = classifyFiles([{ path: 'l2.grb', text: minimalGerber }, { path: 'l5.grb', text: minimalGerber }]);
+check('неполная серия не получает выдуманные стороны', incomplete.layers.every((l) => l.detection.side === 'inner'));
+const explicit = classifyFiles([{ path: 'l0.grb', text: minimalGerber.replace('%MOMM*%', '%MOMM*%\n%TF.FileFunction,Copper,L1,Bot*%') }, { path: 'l1.grb', text: minimalGerber }]);
+check('X2 приоритетнее номера файла', explicit.layers[0].detection.side === 'bottom' && explicit.layers[0].detection.source === 'x2');
+
 // --- синтетические: точная сверка с expected.json ---
 const expected = JSON.parse(await readFile(path.join(dataDir, 'generated/expected.json'), 'utf8'));
 for (const exp of expected) {
@@ -89,6 +100,7 @@ for (const name of real) {
     const m = res.metrics;
     check('габариты вычислены', m.length != null && m.width != null && m.length > 1 && m.width > 1, `${m.length}×${m.width}`);
     check('SVG не пустой', res.topSvg.length > 500, `top ${res.topSvg.length} байт`);
+    if (name === 'ekf2_multilayer_6copper.zip') check('legacy набор: 6 медных слоёв', m.layersCount === 6, `получено ${m.layersCount}`);
     // отверстия внутри платы (ловит регрессии формата Excellon: не тот places/zero →
     // координаты в 10 раз меньше/больше и все дырки слипаются у угла)
     if (res.holes.length && res.viewBox) {

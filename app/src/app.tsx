@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import './core/boot-polyfills';
 import { PcbWorker } from './core/workerClient';
-import { postMetrics, postQuote, postReady } from './core/bridge';
+import { postMetrics, postQuote, postReady, postReset } from './core/bridge';
 import { exportSvgToPng } from './core/exportPng';
 import type { MappingEntry } from './core/pcb.worker';
 import type { AnalyzeResult, LayerEntry } from './core/types';
@@ -17,6 +17,8 @@ type Phase = 'idle' | 'busy' | 'mapping' | 'viewing';
 export function App() {
   const workerRef = useRef<PcbWorker | null>(null);
   const getWorker = () => (workerRef.current ??= new PcbWorker());
+  const boardVersion = useRef(0);
+  const reanalyzeRef = useRef(0);
 
   const [phase, setPhase] = useState<Phase>('idle');
   const [progress, setProgress] = useState('');
@@ -30,6 +32,7 @@ export function App() {
   const [viewMode, setViewMode] = useState<'2d' | '3d'>('2d');
   const [sidebarOpen, setSidebarOpen] = useState(true); // свернуть панель → плата на всю ширину
   const [geom3d, setGeom3d] = useState<import('./core/boardGeom').BoardGeom | null>(null);
+  const [glFailed, setGlFailed] = useState(false);
   const [progress3d, setProgress3d] = useState(''); // прогресс фоновой сборки 3D (в воркере)
   const [analysisId, setAnalysisId] = useState(0); // ++ на каждый «Применить» (новый анализ)
   const layersRef = useRef<LayerEntry[]>([]);
@@ -40,11 +43,31 @@ export function App() {
 
   // сообщить родителю (WordPress), что вьювер в iframe готов принимать/слать сообщения
   useEffect(() => { postReady(); }, []);
+  useEffect(() => () => {
+    boardVersion.current++;
+    reanalyzeRef.current++;
+    workerRef.current?.dispose();
+    workerRef.current = null;
+  }, []);
 
   const mapping = (ls: LayerEntry[]): MappingEntry[] =>
     ls.map((l) => ({ name: l.name, type: l.type, side: l.side, enabled: l.enabled, order: l.order }));
 
   const handleFile = useCallback(async (file: File) => {
+    const version = ++boardVersion.current;
+    reanalyzeRef.current++;
+    workerRef.current?.dispose();
+    workerRef.current = null;
+    postReset();
+    setResult(null);
+    resultRef.current = null;
+    svgViewRef.current = null;
+    setLayers([]);
+    setIgnored([]);
+    setGeom3d(null);
+    setGlFailed(false);
+    setProgress3d('');
+    setAnalysisId(0);
     setError(null);
     setFileName(file.name);
     originalFile.current = file;
@@ -52,7 +75,9 @@ export function App() {
     setProgress('Чтение архива…');
     try {
       const buf = await file.arrayBuffer(); // КОПИЯ байтов; оригинальный File остаётся целым
-      const res = await getWorker().unzip(buf, setProgress);
+      if (version !== boardVersion.current) return;
+      const res = await getWorker().unzip(buf, (msg) => { if (version === boardVersion.current) setProgress(msg); });
+      if (version !== boardVersion.current) return;
       const ls: LayerEntry[] = res.layers.map((l, i) => ({
         name: l.name,
         detection: l.detection,
@@ -66,16 +91,24 @@ export function App() {
       setIgnored(res.ignored);
       setPhase('mapping');
     } catch (e) {
+      if (version !== boardVersion.current) return;
       setError(e instanceof Error ? e.message : String(e));
       setPhase('idle');
     }
   }, []);
 
   const analyze = useCallback(async (ls: LayerEntry[]) => {
+    const version = ++boardVersion.current;
+    reanalyzeRef.current++;
+    resultRef.current = null;
+    postReset();
+    setError(null);
+    setGlFailed(false);
     setPhase('busy');
     setProgress('Анализ платы…');
     try {
-      const res = await getWorker().analyze(mapping(ls), setProgress);
+      const res = await getWorker().analyze(mapping(ls), (msg) => { if (version === boardVersion.current) setProgress(msg); });
+      if (version !== boardVersion.current) return;
       setResult(res);
       resultRef.current = res;
       const m = res.metrics;
@@ -83,6 +116,7 @@ export function App() {
       setAnalysisId((n) => n + 1); // новый анализ → перестроить 3D-геометрию
       setPhase('viewing');
     } catch (e) {
+      if (version !== boardVersion.current) return;
       setError(e instanceof Error ? e.message : String(e));
       setPhase('mapping');
     }
@@ -90,14 +124,14 @@ export function App() {
 
   // вкл/выкл слоя: в 2D — пере-композит SVG (метрики ЗАМОРОЖЕНЫ, видимость не меняет габариты);
   // в 3D — ничего не перефетчим, видимость идёт через setVisible (см. roleEnabled → Viewer3D).
-  const reanalyzeRef = useRef<number>(0);
   const reanalyzeForView = (next: LayerEntry[]) => {
     if (viewMode !== '2d') return; // 3D: мгновенный toggle без пересборки
+    const version = boardVersion.current;
     const token = ++reanalyzeRef.current;
     getWorker().analyze(mapping(next)).then((res) => {
-      if (token !== reanalyzeRef.current) return;
-      setResult((prev) => (prev ? { ...prev, topSvg: res.topSvg, bottomSvg: res.bottomSvg } : res)); // только SVG, метрики заморожены
-    }).catch((e) => setError(e instanceof Error ? e.message : String(e)));
+      if (version !== boardVersion.current || token !== reanalyzeRef.current) return;
+      setResult((prev) => (prev ? { ...prev, topSvg: res.topSvg, bottomSvg: res.bottomSvg } : prev)); // только SVG, метрики заморожены
+    }).catch((e) => { if (version === boardVersion.current && token === reanalyzeRef.current) setError(e instanceof Error ? e.message : String(e)); });
   };
   const onToggleLayer = (name: string, enabled: boolean) => {
     setLayers((prev) => { const next = prev.map((l) => (l.name === name ? { ...l, enabled } : l)); reanalyzeForView(next); return next; });
@@ -127,14 +161,21 @@ export function App() {
     const res = resultRef.current;
     if (!res) return;
     let alive = true;
+    const version = boardVersion.current;
+    const current = () => alive && version === boardVersion.current;
     setGeom3d(null);
     setProgress3d('Построение 3D-геометрии…');
     getWorker().build3d(
       { mapping: mapping(layersRef.current), holes: res.holes, viewBox: res.viewBox, units: res.units },
-      (msg) => { if (alive) setProgress3d(msg); },
+      (msg) => { if (current()) setProgress3d(msg); },
     )
-      .then((g) => { if (alive) { setGeom3d(g); setProgress3d(''); } })
-      .catch((e) => { if (alive) { setProgress3d(''); setError(e instanceof Error ? e.message : String(e)); } });
+      .then((g) => { if (current()) { setGeom3d(g); setProgress3d(''); } })
+      .catch((e) => {
+        if (current()) {
+          setProgress3d(''); setGlFailed(true); setViewMode('2d');
+          setError('Не удалось построить 3D. Просмотр 2D доступен. ' + (e instanceof Error ? e.message : String(e)));
+        }
+      });
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [analysisId]);
@@ -142,29 +183,42 @@ export function App() {
   // при входе в 2D пересобрать SVG под текущую видимость (синхронизация выключенных слоёв с 3D)
   useEffect(() => {
     if (viewMode !== '2d' || !analysisId) return;
+    const version = boardVersion.current;
     const token = ++reanalyzeRef.current;
     getWorker().analyze(mapping(layersRef.current)).then((res) => {
-      if (token === reanalyzeRef.current) setResult((prev) => (prev ? { ...prev, topSvg: res.topSvg, bottomSvg: res.bottomSvg } : res));
+      if (version === boardVersion.current && token === reanalyzeRef.current) setResult((prev) => (prev ? { ...prev, topSvg: res.topSvg, bottomSvg: res.bottomSvg } : prev));
     }).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [viewMode]);
 
   const onCalculate = useCallback(() => {
-    if (!result || !originalFile.current) return;
-    const m = result.metrics;
+    const res = resultRef.current;
+    const file = originalFile.current;
+    if (!res || !file) return;
+    const m = res.metrics;
     // метрики → калькулятор WP + исходный .zip → Contact Form 7 (через мост postMessage)
     postQuote(
       { length: m.length, width: m.width, layersCount: m.layersCount, minDrill: m.minDrill, holeCount: m.holeCount },
-      originalFile.current.name,
-      originalFile.current,
+      file.name,
+      file,
     );
-  }, [result]);
+  }, []);
 
   const onExport = useCallback(() => {
     const svg = side === 'top' ? result?.topSvg : result?.bottomSvg;
     if (!svg) return;
-    exportSvgToPng(svg, `${fileName.replace(/\.zip$/i, '')}-${side}.png`).catch((e) => setError(String(e)));
+    const version = boardVersion.current;
+    exportSvgToPng(svg, `${fileName.replace(/\.zip$/i, '')}-${side}.png`).catch((e) => {
+      if (version === boardVersion.current) setError(String(e));
+    });
   }, [result, side, fileName]);
+
+  const onGlError = useCallback((message: string) => {
+    console.warn('Gerber Viewer: 3D недоступно', message);
+    setGlFailed(true);
+    setViewMode('2d');
+    setError('3D-просмотр недоступен. Можно продолжить в 2D.');
+  }, []);
 
   // кадр SVG → стартовый кадр 2D-GL (мм от центра платы, y вверх): вид не прыгает при подмене.
   // SVG отображает контент зеркально по y (g transform scale(1,-1)) → анти-флип через 2*y0+h.
@@ -175,16 +229,23 @@ export function App() {
     const k = (resultRef.current?.units === 'in' ? 25.4 : 1) / 1000;
     const gx = (iv.x + iv.w / 2) * k;
     const gy = (2 * vb[1] + vb[3] - (iv.y + iv.h / 2)) * k;
-    return { dx: gx - (vb[0] + vb[2] / 2) * k, dy: gy - (vb[1] + vb[3] / 2) * k, hMM: iv.h * k };
+    return { dx: gx - (vb[0] + vb[2] / 2) * k, dy: gy - (vb[1] + vb[3] / 2) * k, wMM: iv.w * k, hMM: iv.h * k };
   };
 
   const reset = () => {
+    boardVersion.current++;
+    reanalyzeRef.current++;
+    workerRef.current?.dispose();
+    workerRef.current = null;
+    postReset();
+    setAnalysisId(0);
     setPhase('idle');
     setResult(null);
     resultRef.current = null;
     svgViewRef.current = null;
     setLayers([]);
     setGeom3d(null);
+    setGlFailed(false);
     setProgress3d('');
     originalFile.current = null;
     setError(null);
@@ -240,14 +301,14 @@ export function App() {
 
           <div class="viewport">
             {result ? (
-              viewMode === '3d' || geom3d ? (
+              !glFailed && (viewMode === '3d' || geom3d) ? (
                 // единый GL-вьювер: 3D всегда; 2D — как только геометрия готова (резкий зум без
                 // перерисовок). Пока геометрия считается, 2D работает через SVG-фолбэк ниже.
                 <ViewerGL geom={geom3d} progress={progress3d} enabled={roleEnabled} mode={geom3d ? viewMode : '3d'}
-                  side={side} initView2d={initView2d()} onMode={setViewMode} onSide={setSide} onExport={onExport} />
+                  side={side} initView2d={initView2d()} onMode={setViewMode} onSide={setSide} onExport={onExport} onError={onGlError} />
               ) : (
                 <Viewer2D topSvg={result.topSvg} bottomSvg={result.bottomSvg} side={side} viewBox={result.viewBox}
-                  onSide={setSide} onExport={onExport} on3D={() => setViewMode('3d')}
+                  onSide={setSide} onExport={onExport} on3D={() => setViewMode('3d')} can3D={!glFailed}
                   onViewChange={(v) => { svgViewRef.current = v; }} />
               )
             ) : (

@@ -148,12 +148,16 @@ export function intersection(subject: Contours, clip: Contours): Contours {
  *  ВАЛИДАЦИЯ ПЛОЩАДИ: TriangulateD на некоторых конфигурациях МОЛЧА теряет мелкие
  *  дыры (возвращает Success, но заливает окна). Сумма |треугольников| обязана сойтись
  *  с площадью региона — иначе фолбэк libtess.
+ *  Регионы с отверстиями после нормализации идут сразу в libtess: на сложных масках
+ *  WASM TriangulateD также аварийно останавливается. GLU сохраняет вложенную топологию
+ *  независимо от доли площади маленьких via в большой плате.
  *  Выход — плоские пары [x1,y1,x2,y2,x3,y3,...] как у tessellate(); null → фолбэк libtess. */
 export function triangulate(contours: Contours): number[] | null {
   if (!contours.length || deadT || !MT) return null;
   const m = MT;
   let tr: { result: unknown; solution: PathsD };
   let regionArea = 0;
+  let hasHoles = false;
   try {
     const s = toPaths(m, contours);
     const paths = m.UnionSelfD(s, m.FillRule.NonZero, PRECISION);
@@ -167,8 +171,10 @@ export function triangulate(contours: Contours): number[] | null {
       let acc = 0;
       for (let j = 0; j < n; j++) { const jj = (j + 1) % n; acc += v[j * 3] * v[jj * 3 + 1] - v[jj * 3] * v[j * 3 + 1]; }
       regionArea += acc / 2;
+      if (acc < 0) hasHoles = true;
       p.delete();
     }
+    if (hasHoles) { paths.delete(); return null; }
     tr = m.TriangulateD(paths, PRECISION, false);
     paths.delete();
   } catch (e) {

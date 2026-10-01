@@ -1,13 +1,10 @@
-// Гарантируем process.nextTick: полифил process у vite-plugin-node-polyfills
-// в некоторых версиях идёт без nextTick, а readable-stream@4 (внутри @sctg/gerber-*)
-// его вызывает. Патчим тот же объект, на который ссылается глобальный process.
-// Импортировать ПЕРВЫМ (до jszip/gerber-parser/pcb-stackup).
-const g = globalThis as unknown as { process?: { nextTick?: unknown } };
-if (!g.process) g.process = {};
-if (typeof g.process.nextTick !== 'function') {
-  g.process.nextTick = (cb: (...args: unknown[]) => void, ...args: unknown[]): void => {
-    queueMicrotask(() => cb(...args));
-  };
-}
+// Импортировать ПЕРВЫМ: tracespace/readable-stream используют Node globals.
+// Vite aliases ведут на настоящие browser-модули (nextTick, env, Buffer),
+// в Node тестах эти импорты разрешаются в штатные встроенные модули.
+import process from 'process';
+import { Buffer } from 'buffer';
 
-export {};
+const g = globalThis as unknown as { process: typeof process; Buffer: typeof Buffer; global: unknown };
+g.process = process;
+g.Buffer = Buffer;
+g.global = globalThis;

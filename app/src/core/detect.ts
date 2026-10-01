@@ -128,6 +128,10 @@ export function resolveDrillUnits(content: string, maxToolDiaRaw?: number): 'mm'
 function vendorName(filename: string): { type: LayerType; side: LayerSide; conf: 'high' | 'low' } | null {
   const f = filename.toLowerCase();
 
+  // Legacy EKF-style CAD экспортируют l0.grb…lN.grb (l0 — solder, l1 — component).
+  // Стороны определяются только для полного набора в classifyFiles; имя — эвристика.
+  if (/^l\d+\.grb$/.test(f)) return { type: 'copper', side: 'inner', conf: 'low' };
+
   // gEDA/PCB: <плата>.<роль>.gbr
   const geda = f.match(/\.([a-z]+\d*)\.gbr$/);
   if (geda) {

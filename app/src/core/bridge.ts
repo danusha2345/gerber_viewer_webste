@@ -3,6 +3,7 @@
 //
 // Протокол (viewer → parent):
 //   { type: 'gerber-viewer:ready' }                         — вьювер загрузился
+//   { type: 'gerber-viewer:reset' }                         — предыдущая заявка недействительна
 //   { type: 'gerber-viewer:metrics', metrics, fileName }    — после анализа (живое превью)
 //   { type: 'gerber-viewer:quote',   metrics, fileName, file } — по кнопке «Рассчитать стоимость»
 //                                                                (file: оригинальный File .zip)
@@ -42,6 +43,8 @@ const send = (msg: Record<string, unknown>): void => {
 };
 
 export const postReady = (): void => send({ type: 'gerber-viewer:ready' });
+
+export const postReset = (): void => send({ type: 'gerber-viewer:reset' });
 
 export const postMetrics = (metrics: QuoteMetrics, fileName: string): void =>
   send({ type: 'gerber-viewer:metrics', metrics, fileName });

@@ -1,5 +1,5 @@
 # зависимости и сборка
-**/node_modules/
+**/node_modules
 **/dist/
 *.tsbuildinfo
 
@@ -11,3 +11,9 @@
 # редакторы
 .vscode/
 .idea/
+
+# артефакты локальных проверок
+.scratch/
+.playwright-cli/
+__pycache__/
+*.py[cod]

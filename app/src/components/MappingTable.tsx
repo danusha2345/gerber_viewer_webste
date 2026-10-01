@@ -21,42 +21,42 @@ export function MappingTable({ layers, onChange, onApply, busy }: Props) {
   };
 
   return (
-    <div class="card">
+    <div class="card mapping-card">
       <h2>Маппинг слоёв ({layers.length})</h2>
       <div class="maprow maphead">
         <span></span><span>Файл</span><span>Тип</span><span>Сторона</span><span></span>
       </div>
       <div class="maplist">
         {layers.map((l, i) => (
-          <div class={`maprow${l.enabled ? '' : ' disabled'}`} key={l.name}>
-            <input type="checkbox" checked={l.enabled} title="Показывать слой"
+          <div class={`maprow${l.enabled ? '' : ' disabled'}${l.type === 'copper' && l.side === 'inner' ? ' orderable' : ''}`} key={l.name}>
+            <input type="checkbox" checked={l.enabled} title="Показывать слой" disabled={busy} aria-label={`Включить слой ${l.name}`}
               onChange={(e) => update(l.name, { enabled: (e.target as HTMLInputElement).checked })} />
             <div class="mapfile">
               <span class="fn" title={l.name}>{l.name}</span>
               <span class={`conf ${l.detection?.confidence ?? 'low'}`}>{l.detection?.source ?? '—'}</span>
             </div>
-            <select value={l.type} disabled={l.cls === 'drill'}
+            <select class="map-type" aria-label={`Тип слоя ${l.name}`} value={l.type} disabled={busy || l.cls === 'drill'}
               onChange={(e) => update(l.name, { type: (e.target as HTMLSelectElement).value as LayerType })}>
               {LAYER_TYPES.map((t) => <option value={t}>{TYPE_LABEL[t]}</option>)}
             </select>
-            <select value={l.side ?? 'all'} disabled={l.cls === 'drill'}
+            <select class="map-side" aria-label={`Сторона слоя ${l.name}`} value={l.side ?? 'all'} disabled={busy || l.cls === 'drill'}
               onChange={(e) => update(l.name, { side: (e.target as HTMLSelectElement).value as LayerSide })}>
               {LAYER_SIDES.map((s) => <option value={s}>{SIDE_LABEL[s]}</option>)}
             </select>
             <span class="ord">
               {l.type === 'copper' && l.side === 'inner' && (
                 <>
-                  <button title="Выше" onClick={() => move(i, -1)}>↑</button>
-                  <button title="Ниже" onClick={() => move(i, 1)}>↓</button>
+                  <button title="Выше" disabled={busy} onClick={() => move(i, -1)}>↑</button>
+                  <button title="Ниже" disabled={busy} onClick={() => move(i, 1)}>↓</button>
                 </>
               )}
             </span>
           </div>
         ))}
       </div>
-      <div class="row" style="margin-top:10px">
+      <div class="row mapping-actions" style="margin-top:10px">
         <span class="spacer"></span>
-        <button class="primary" disabled={busy} onClick={onApply}>Применить маппинг →</button>
+        <button class="primary" disabled={busy} onClick={onApply}>{busy ? 'Анализ платы…' : 'Применить маппинг →'}</button>
       </div>
     </div>
   );

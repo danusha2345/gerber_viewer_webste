@@ -131,6 +131,7 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
         const tune3d = () => {
           controls.enableRotate = true; controls.zoomToCursor = false;
           controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
+          controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
           controls.enableDamping = true; controls.dampingFactor = 0.08;
           controls.minDistance = Math.max(thickness * 1.5, diag * 0.015);
           controls.maxDistance = diag * 12; controls.minZoom = 0.15; controls.maxZoom = 600;
@@ -139,6 +140,7 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
         const tune2d = () => {
           controls.enableRotate = false; controls.zoomToCursor = true;
           controls.mouseButtons = { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
+          controls.touches = { ONE: THREE.TOUCH.PAN, TWO: THREE.TOUCH.DOLLY_PAN };
           controls.enableDamping = true; controls.dampingFactor = 0.08;
           controls.minZoom = 0.15; controls.maxZoom = 20000;
         };
@@ -343,8 +345,8 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
           <button class={bg === 'black' ? 'on' : ''} onClick={() => setBg('black')}>Чёрный</button>
         </div>
       </div>
-      <div ref={mountRef} style="position:absolute;inset:0" />
-      {overlay && <div class="overlay-msg"><div class="spinner" /><div>{overlay}</div></div>}
+      <div ref={mountRef} class="viewer-gl-stage" />
+      {overlay && <div class="overlay-msg viewer-loading"><div class="spinner" /><div>{overlay}</div></div>}
     </>
   );
 }

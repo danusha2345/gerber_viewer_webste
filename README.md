@@ -47,6 +47,21 @@ npx --yes --package @playwright/cli playwright-cli -s=gerber-test close
 Проверяются XSS из имени ZIP, сброс заявки, соответствие вложения исходному ZIP по SHA-256,
 запоздалый ответ Worker, PNG 1200 DPI и переключения 2D/3D. PNG проверки — в `.scratch/`.
 
+Мобильная раскладка и touch-управление проверяются отдельным сценарием:
+```bash
+# тот же production preview; команды из корня проекта
+npx --yes --package @playwright/cli playwright-cli -s=gerber-mobile open 'http://127.0.0.1:5178/?gvMobileLabel=local'
+npx --yes --package @playwright/cli playwright-cli -s=gerber-mobile snapshot
+npx --yes --package @playwright/cli playwright-cli -s=gerber-mobile run-code --filename app/test/mobile-ui-regressions.js
+npx --yes --package @playwright/cli playwright-cli -s=gerber-mobile close
+```
+Сценарий проверяет доступность всех слоёв и кнопки «Применить», отсутствие горизонтального
+переполнения, инструменты 2D/3D, PNG, сворачивание панели и touch pan/zoom. Размеры задаются
+параметром `gvMobileSizes=360x740,844x390`; отчёт и снимки сохраняются в `.scratch/`.
+Это эмуляция размеров и touch-событий в Chrome, не проверка на физическом телефоне.
+На компактном экране маппинг занимает всю рабочую область, его кнопка закреплена под
+списком; при просмотре панель изначально свёрнута, а инструменты размещены над платой.
+
 `app/public/test-data/` — тестовые архивы (KiCad/Altium/OrCAD/… + синтетические с `expected.json`).
 В дев-режиме на дропзоне есть кнопки быстрой загрузки примеров.
 

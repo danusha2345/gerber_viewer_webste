@@ -37,7 +37,7 @@ export function Viewer2D({ topSvg, bottomSvg, side, viewBox, onSide, onExport, o
   const view = useRef<View | null>(null); // логический (целевой) кадр
   const committed = useRef<View | null>(null); // viewBox, реально установленный в SVG
   const commitTimer = useRef<number | undefined>(undefined);
-  const drag = useRef<{ x: number; y: number } | null>(null);
+  const drag = useRef<{ x: number; y: number; pointerId: number } | null>(null);
   const [grabbing, setGrabbing] = useState(false);
   const [bg, setBg] = useState<keyof typeof BG2D>('graphite');
 
@@ -161,21 +161,25 @@ export function Viewer2D({ topSvg, bottomSvg, side, viewBox, onSide, onExport, o
   };
 
   const onDown = (e: PointerEvent) => {
-    (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
-    drag.current = { x: e.clientX, y: e.clientY };
+    if (drag.current) return; // второй палец не подменяет начало текущего drag
+    (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+    drag.current = { x: e.clientX, y: e.clientY, pointerId: e.pointerId };
     setGrabbing(true);
   };
   const onMove = (e: PointerEvent) => {
     const v = view.current;
-    if (!drag.current || !v) return;
+    if (!drag.current || !v || drag.current.pointerId !== e.pointerId) return;
     const { s } = contentScale();
     const dx = (e.clientX - drag.current.x) / s;
     const dy = (e.clientY - drag.current.y) / s;
-    drag.current = { x: e.clientX, y: e.clientY };
+    drag.current = { x: e.clientX, y: e.clientY, pointerId: e.pointerId };
     view.current = { ...v, x: v.x - dx, y: v.y - dy };
     applyView();
   };
-  const onUp = () => { drag.current = null; setGrabbing(false); if (view.current) commit(); };
+  const onUp = (e: PointerEvent) => {
+    if (drag.current?.pointerId !== e.pointerId) return;
+    drag.current = null; setGrabbing(false); if (view.current) commit();
+  };
 
   const zoomBy = (f: number) => {
     const v = view.current;
@@ -212,6 +216,7 @@ export function Viewer2D({ topSvg, bottomSvg, side, viewBox, onSide, onExport, o
         onPointerDown={onDown}
         onPointerMove={onMove}
         onPointerUp={onUp}
+        onPointerCancel={onUp}
         onPointerLeave={onUp}
       />
     </>

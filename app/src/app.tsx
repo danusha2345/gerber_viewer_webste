@@ -13,6 +13,7 @@ import { Viewer2D } from './components/Viewer2D';
 import { ViewerGL, type InitView2D } from './components/ViewerGL';
 
 type Phase = 'idle' | 'busy' | 'mapping' | 'viewing';
+const compactScreen = () => window.matchMedia('(max-width: 820px), (max-height: 500px)').matches;
 
 export function App() {
   const workerRef = useRef<PcbWorker | null>(null);
@@ -30,7 +31,7 @@ export function App() {
   const [result, setResult] = useState<AnalyzeResult | null>(null);
   const [side, setSide] = useState<'top' | 'bottom'>('top');
   const [viewMode, setViewMode] = useState<'2d' | '3d'>('2d');
-  const [sidebarOpen, setSidebarOpen] = useState(true); // свернуть панель → плата на всю ширину
+  const [sidebarOpen, setSidebarOpen] = useState(() => !compactScreen());
   const [geom3d, setGeom3d] = useState<import('./core/boardGeom').BoardGeom | null>(null);
   const [glFailed, setGlFailed] = useState(false);
   const [progress3d, setProgress3d] = useState(''); // прогресс фоновой сборки 3D (в воркере)
@@ -251,26 +252,30 @@ export function App() {
     setError(null);
     setViewMode('2d');
     setSide('top');
+    if (compactScreen()) setSidebarOpen(false);
     setIgnored([]);
   };
 
   const canCalc = !!result && result.metrics.length != null;
-  const hasContent = useMemo(() => phase === 'mapping' || phase === 'viewing', [phase]);
+  const hasContent = phase !== 'idle' && layers.length > 0;
 
   return (
     <div class="app">
       {hasContent && (
         <div class="appbar">
           <h1>Gerber Viewer</h1>
-          <span class="badge">{fileName}</span>
-          {ignored.length > 0 && <span class="badge">проигнорировано: {ignored.length}</span>}
-          <span class="spacer"></span>
-          {phase === 'viewing' && (
-            <button class={sidebarOpen ? 'on' : ''} title="Свернуть/развернуть панель — плата на всю ширину"
-              onClick={() => setSidebarOpen((o) => !o)}>{sidebarOpen ? '⮜ Панель' : 'Панель ⮞'}</button>
-          )}
-          {phase === 'viewing' && <button onClick={() => setPhase('mapping')}>← Маппинг</button>}
-          <button onClick={reset}>Новый файл</button>
+          <div class="appbar-meta">
+            <span class="badge file-badge" title={fileName}>{fileName}</span>
+            {ignored.length > 0 && <span class="badge ignored-badge">Пропущено: {ignored.length}</span>}
+          </div>
+          <div class="appbar-actions">
+            {phase === 'viewing' && (
+              <button class={sidebarOpen ? 'on' : ''} title="Свернуть/развернуть панель — плата на всю ширину"
+                onClick={() => setSidebarOpen((o) => !o)}>{sidebarOpen ? '⮜ Панель' : 'Панель ⮞'}</button>
+            )}
+            {phase === 'viewing' && <button onClick={() => setPhase('mapping')}>← Маппинг</button>}
+            <button onClick={reset}>Новый файл</button>
+          </div>
         </div>
       )}
 
@@ -283,7 +288,7 @@ export function App() {
       )}
 
       {hasContent && (
-        <div class={`workspace${!sidebarOpen && phase === 'viewing' ? ' collapsed' : ''}`}>
+        <div class={`workspace phase-${phase}${!sidebarOpen && phase === 'viewing' ? ' collapsed' : ''}`}>
           <div class="sidebar">
             {phase === 'viewing' && result && (
               <>
@@ -291,10 +296,10 @@ export function App() {
                 <LayerPanel layers={layers} onToggle={onToggleLayer} onAll={onAllLayers} />
               </>
             )}
-            {phase === 'mapping' && (
-              <MappingTable layers={layers} onChange={setLayers} onApply={() => analyze(layers)} busy={false} />
+            {(phase === 'mapping' || (phase === 'busy' && !result)) && (
+              <MappingTable layers={layers} onChange={setLayers} onApply={() => analyze(layers)} busy={phase === 'busy'} />
             )}
-            {phase === 'busy' && layers.length > 0 && (
+            {phase === 'busy' && result && (
               <div class="card"><div class="row"><div class="spinner" /><span>{progress}</span></div></div>
             )}
           </div>

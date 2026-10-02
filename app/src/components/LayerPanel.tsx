@@ -11,8 +11,8 @@ const GROUPS: { key: string; title: string; match: (l: LayerEntry) => boolean }[
   { key: 'top', title: 'Верх', match: (l) => l.side === 'top' },
   { key: 'inner', title: 'Внутренние', match: (l) => l.side === 'inner' },
   { key: 'bottom', title: 'Низ', match: (l) => l.side === 'bottom' },
-  { key: 'drill', title: 'Сверловка', match: (l) => l.cls === 'drill' },
-  { key: 'other', title: 'Прочее', match: (l) => l.cls !== 'drill' && (l.side === 'all' || l.side == null) },
+  { key: 'drill', title: 'Сверловка', match: (l) => l.type === 'drill' },
+  { key: 'other', title: 'Прочее', match: (l) => l.type !== 'drill' && (l.side === 'all' || l.side == null) },
 ];
 
 export function LayerPanel({ layers, onToggle, onAll }: Props) {
@@ -26,7 +26,7 @@ export function LayerPanel({ layers, onToggle, onAll }: Props) {
       </div>
       <div class="layer-list">
         {GROUPS.map((g) => {
-          const items = layers.filter((l) => l.cls !== 'drill' || g.key === 'drill').filter(g.match);
+          const items = layers.filter((l) => l.type !== 'drill' || g.key === 'drill').filter(g.match);
           if (!items.length) return null;
           return (
             <div key={g.key}>

@@ -4,10 +4,12 @@
 import assert from 'node:assert/strict';
 import { build } from 'esbuild';
 import { mkdtempSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import JSZip from 'jszip';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const req = createRequire(import.meta.url);
@@ -231,13 +233,13 @@ function face(positions, z) {
 const fullBoardLayer = gerber('%ADD10R,20X20*%', 'D10*\nX050000Y050000D03*');
 const emptyMask = gerber('%ADD10C,0.1*%', 'D10*');
 const crossingSilk = gerber('%ADD10C,0.2*%', 'D10*\nX000000Y070000D02*\nX100000Y070000D01*');
-async function boardOutline(body, { holes = [], vb = [1000, 1000, 8000, 8000], content = gerber('%ADD10C,0.1*%', `D10*\n${body}`) } = {}) {
+async function boardOutline(body, { holes = [], routes = [], vb = [1000, 1000, 8000, 8000], content = gerber('%ADD10C,0.1*%', `D10*\n${body}`) } = {}) {
   const [outline, copperTop, maskTop, silkTop, pasteTop] = await Promise.all([
     plotLayer(content, 'gerber', true), plotLayer(fullBoardLayer, 'gerber'),
     plotLayer(emptyMask, 'gerber'), plotLayer(crossingSilk, 'gerber'), plotLayer(fullBoardLayer, 'gerber'),
   ]);
   const data = { copperTop, copperBottom: null, maskTop, maskBottom: null, silkTop, silkBottom: null, pasteTop, pasteBottom: null, outline, units: 'mm' };
-  const opts = { data, holes, viewBox: vb, units: 'mm', thickness: 1.6 };
+  const opts = { data, holes, routes, viewBox: vb, units: 'mm', thickness: 1.6 };
   const geom = computeBoardGeom(opts);
   const top = (role) => geom.parts.filter((p) => p.role === role && p.holed !== false)
     .map((p) => p.positions).reduce((a, b) => [...a, ...b], []);
@@ -246,7 +248,7 @@ async function boardOutline(body, { holes = [], vb = [1000, 1000, 8000, 8000], c
   // Четыре под-воркера и локальный fallback используют одинаковые контуры.
   for (const scope of ['base', 'copperTop', 'maskTop']) {
     const scoped = computeBoardGeom({ ...opts, scope, cuSolid: geom.parts.length ? computeBoardGeom({ ...opts, scope: 'copperTop' }).cuSolid : [] });
-    const expected = geom.parts.filter((p) => scope === 'base' ? p.role.startsWith('base') : scope === 'copperTop' ? p.role === 'copperTop' : ['maskTop', 'silkTop', 'pasteTop'].includes(p.role));
+    const expected = geom.parts.filter((p) => scope === 'base' ? p.role.startsWith('base') || p.role === 'drill' : scope === 'copperTop' ? p.role === 'copperTop' : ['maskTop', 'silkTop', 'pasteTop'].includes(p.role));
     assert.deepEqual(scoped.parts, expected, `${scope}: совпадение parallel/local`);
   }
   return { geom, base, drilled, top, content };
@@ -324,5 +326,130 @@ for (const [label, body] of [
 const noOutline = computeBoardGeom({ data: { units: 'mm' }, holes: [], viewBox: [1000, 1000, 8000, 8000], units: 'mm', thickness: 1.6, scope: 'base' });
 near(area(face(noOutline.parts.find((p) => p.role === 'baseSolid').positions, 0.8)), 64, 1e-5);
 console.log('✓ отсутствующий outline: bbox fallback');
+
+// Пазы — настоящие Excellon-routing strokes, без отверстий на G00-переездах.
+const routed = (body, units = 'METRIC,TZ', tool = 0.8) =>
+  `M48\n${units}\nT01C${tool}\n%\nG90\nT01\n${body}\nM30\n`;
+const slotTree = await plotLayer(routed('G00X3.0Y5.0\nM15\nG01X7.0Y5.0\nM16\nG00X8.0Y8.0'), 'drill');
+const slotStroke = slotTree.find((o) => o.type === 'stroke');
+assert.equal(slotStroke.width, 0.8);
+assert.deepEqual(slotStroke.path[0].start.slice(0, 2), [3, 5]);
+assert.deepEqual(slotStroke.path[0].end.slice(0, 2), [7, 5]);
+const slotArea = 4 * 0.8 + Math.PI * 0.4 ** 2;
+const slotCuArea = 4 * 0.76 + Math.PI * 0.38 ** 2;
+const slotBoard = await boardOutline(outer, { routes: [slotTree] });
+near(area(slotBoard.drilled), 64 - slotArea, 0.005);
+near(area(slotBoard.base), 64, 1e-5);
+near(area(new Float32Array(slotBoard.top('copperTop'))), 64 - slotCuArea, 0.005);
+near(area(new Float32Array(slotBoard.top('maskTop'))), 64 - slotArea, 0.005);
+assert.ok(!contains(slotBoard.drilled, 0, 0));
+assert.ok(!contains(slotBoard.drilled, 2.39, 0), 'округлый конец реального инструмента');
+assert.ok(contains(slotBoard.drilled, 2.41, 0));
+assert.ok(contains(slotBoard.drilled, 2.5, 1.5), 'G00 не вырезает перемычку');
+assert.ok(contains(slotBoard.base, 0, 0), 'выключенная сверловка заполняет паз');
+assert.ok(slotBoard.geom.parts.some((p) => p.role === 'drill' && p.mat === 'cu'), 'металлизированные стенки паза');
+const noSlots = await boardOutline(outer);
+near(area(noSlots.drilled), 64, 1e-5);
+assert.ok(contains(noSlots.drilled, 0, 0), 'отключение файла пазов восстанавливает поверхность');
+const g85Tree = await plotLayer(routed('X3.0Y5.0G85X7.0Y5.0'), 'drill');
+const g85Board = await boardOutline(outer, { routes: [g85Tree] });
+assert.deepEqual(g85Board.drilled, slotBoard.drilled, 'G85 и G00/M15/G01/M16 задают тот же паз');
+console.log('✓ Excellon G85 и routing: реальные ширина/концы, on/off, медь/маска, стены и parallel/local');
+
+const arcTree = await plotLayer(routed('G00X2.0Y3.0\nM15\nG02X3.0Y4.0I1.0J0.0\nM16', 'METRIC,TZ', 0.2), 'drill');
+assert.equal(arcTree.find((o) => o.type === 'stroke').path[0].type, 'arc');
+const arcSlot = await boardOutline(outer, { routes: [arcTree] });
+near(area(arcSlot.drilled), 64 - (Math.PI / 2 * 0.2 + Math.PI * 0.1 ** 2), 0.004);
+assert.ok(!contains(arcSlot.drilled, -2 - Math.SQRT1_2, -2 + Math.SQRT1_2), 'дуга, а не прямая хорда');
+assert.ok(contains(arcSlot.drilled, -2.5, -1.5), 'медь внутри хорды не вырезается');
+console.log('✓ Excellon G02: дуговой паз сохраняет sweep, площадь и кривую');
+
+// Radius A: координаты X и Y начала различаются, чтобы поймать ошибку центра
+// upstream-плоттера (deltaX ошибочно вычитался из startY вместо startX).
+for (const [mode, dir, y] of [['G02', 'cw', -1], ['G03', 'ccw', -3]]) {
+  const radiusText = routed(`G00X2.0Y3.0\nM15\n${mode}X4.0Y3.0A1.0\nM16`, 'METRIC,TZ', 0.2);
+  const radiusTree = await plotLayer(radiusText, 'drill');
+  const arc = radiusTree.find((o) => o.type === 'stroke').path[0];
+  assert.equal(arc.type, 'arc');
+  assert.deepEqual(arc.center, [3, 3], `${mode}: центр из радиуса A`);
+  assert.equal(arc.radius, 1);
+  assert.equal(arc.sweep, Math.PI);
+  assert.equal(arc.dir, dir);
+  const radiusBoard = await boardOutline(outer, { routes: [radiusTree] });
+  near(area(radiusBoard.drilled), 64 - (0.2 * Math.PI + Math.PI * 0.1 ** 2), 0.004);
+  assert.ok(!contains(radiusBoard.drilled, -2, y), `${mode}: середина кривой вырезана`);
+  assert.ok(!contains(radiusBoard.drilled, -3, -2), `${mode}: начало паза вырезано`);
+  assert.ok(!contains(radiusBoard.drilled, -1, -2), `${mode}: конец паза вырезан`);
+  assert.ok(contains(radiusBoard.drilled, -2, -2), `${mode}: центр окружности сохраняется`);
+  assert.ok(contains(radiusBoard.base, -2, y), `${mode}: сплошной вариант закрывает паз`);
+  const radiusSvg = await buildStackup([
+    { name: 'board.gko', text: gerber('%ADD10C,0.1*%', `D10*\n${outer}`), type: 'outline', side: 'all' },
+    { name: 'radius.drl', text: radiusText, type: 'drill', side: 'all' },
+  ]);
+  assert.match(radiusSvg.topSvg, new RegExp(`M 2000 3000 A 1000 1000 0 0 ${dir === 'cw' ? 0 : 1} 4000 3000`), `${mode}: SVG и 3D используют ту же полуокружность`);
+  console.log(`✓ Excellon ${mode} radius A: верный центр, sweep, площадь, on/off и SVG`);
+}
+
+const metricSlot = await plotLayer(routed('X3.0Y3.0G85X7.0Y3.0'), 'drill');
+const inchSlot = await plotLayer(routed('X0.1181102362Y0.2755905512G85X0.2755905512Y0.2755905512', 'INCH,TZ', 0.8 / 25.4), 'drill');
+const mixedSlots = await boardOutline(outer, { routes: [metricSlot, inchSlot] });
+near(area(mixedSlots.drilled), 64 - 2 * slotArea, 0.01);
+assert.ok(!contains(mixedSlots.drilled, 0, -2));
+assert.ok(!contains(mixedSlots.drilled, 0, 2));
+assert.ok(contains(mixedSlots.drilled, 0, 0));
+const overlappingHole = await boardOutline(outer, { routes: [slotTree], holes: [{ x: 5, y: 5, d: 0.5 }] });
+near(area(overlappingHole.drilled), area(slotBoard.drilled), 0.0001);
+assert.ok(!contains(overlappingHole.drilled, 0, 0), 'перекрытие круга и паза не отменяет сверление');
+const invalidRoute = await boardOutline(outer, { routes: [[{ type: 'size', units: 'mm' }, { ...slotStroke, width: 0 }]] });
+near(area(invalidRoute.drilled), 64, 1e-5);
+console.log('✓ независимые mm/inch-файлы, пересечение паза со сверлом и отсутствие выдуманной ширины');
+
+const edgeTree = await plotLayer(routed('X0.0Y2.0G85X2.0Y2.0'), 'drill');
+const edgeSlot = await boardOutline(outer, { routes: [edgeTree] });
+near(area(edgeSlot.drilled), 64 - (0.8 + Math.PI * 0.4 ** 2 / 2), 0.005);
+assert.ok(!contains(edgeSlot.drilled, -3.5, -3));
+const edgeWalls = edgeSlot.geom.parts.find((p) => p.role === 'drill').positions;
+for (let i = 0; i < edgeWalls.length; i += 9) {
+  const xs = [edgeWalls[i], edgeWalls[i + 3], edgeWalls[i + 6]];
+  assert.ok(xs.every((x) => x >= -4 - 1e-5), 'стенки не выходят за outline');
+  assert.ok(!xs.every((x) => Math.abs(x + 4) < 1e-5), 'на открытом краю не появляется медная заглушка');
+}
+const throughTree = await plotLayer(routed('X-1.0Y5.0G85X11.0Y5.0'), 'drill');
+const throughSlot = await boardOutline(outer, { routes: [throughTree] });
+near(area(throughSlot.drilled), 64 - 8 * 0.8, 0.0001);
+assert.ok(!contains(throughSlot.drilled, 0, 0), 'длинный паз обрезается outline, а не отбрасывается');
+const crossingCutTree = await plotLayer(routed('X2.0Y5.0G85X8.0Y5.0'), 'drill');
+const crossingCut = await boardOutline(`${outer}\n${inner}`, { routes: [crossingCutTree] });
+near(area(crossingCut.drilled), 48 - (2 * 0.8 + Math.PI * 0.4 ** 2), 0.005);
+assert.ok(!contains(crossingCut.drilled, -2.5, 0));
+assert.ok(!contains(crossingCut.base, 0, 0), 'outline-вырез остаётся при выключении пазов');
+const cutWalls = crossingCut.geom.parts.find((p) => p.role === 'drill').positions;
+for (let i = 0; i < cutWalls.length; i += 9) {
+  const xs = [cutWalls[i], cutWalls[i + 3], cutWalls[i + 6]];
+  assert.ok(xs.every((x) => x <= -2 + 1e-5) || xs.every((x) => x >= 2 - 1e-5), 'нет стенок внутри outline-выреза');
+  assert.ok(!xs.every((x) => Math.abs(Math.abs(x) - 2) < 1e-5), 'граница выреза не покрывается медью');
+}
+console.log('✓ пазы пересекают внешний outline и внутренний вырез без наружной геометрии/заглушек');
+
+const realZip = await JSZip.loadAsync(await readFile(path.join(here, '../../test-data/real/Ruthie_V1R0_altium_2layer.zip')));
+const realFile = Object.values(realZip.files).find((f) => f.name.endsWith('RectHoles-Plated.TXT'));
+assert.ok(realFile);
+const realRoutes = await plotLayer(await realFile.async('string'), 'drill');
+const realStroke = realRoutes.find((o) => o.type === 'stroke');
+assert.equal(realStroke.path.length, 3, 'три паза из файла пользователя');
+assert.equal(realRoutes.find((o) => o.type === 'size').units, 'in');
+const realOpts = { data: { units: 'in' }, holes: [], routes: [realRoutes], viewBox: [2600, 3500, 500, 500], units: 'in', thickness: 1.6, scope: 'base' };
+const realGeom = computeBoardGeom(realOpts);
+const realDrilled = face(realGeom.parts.find((p) => p.role === 'base').positions, 0.8);
+const realWidth = 0.0315 * 25.4, realLength = 0.02756 * 25.4;
+near(area(realDrilled), 12.7 ** 2 - 3 * (realWidth * realLength + Math.PI * (realWidth / 2) ** 2), 0.01);
+for (const s of realStroke.path) {
+  const x = (s.start[0] + s.end[0]) / 2 * 25.4 - 2.85 * 25.4;
+  const y = (s.start[1] + s.end[1]) / 2 * 25.4 - 3.75 * 25.4;
+  assert.ok(!contains(realDrilled, x, y));
+  const restored = computeBoardGeom({ ...realOpts, routes: [] });
+  assert.ok(contains(face(restored.parts.find((p) => p.role === 'base').positions, 0.8), x, y));
+}
+console.log('✓ Ruthie RectHoles: все три паза .0315in прорезаются и исчезают при отключении файла');
 
 console.log('OK: регрессии геометрии пройдены');

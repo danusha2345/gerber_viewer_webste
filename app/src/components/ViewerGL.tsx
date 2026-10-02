@@ -20,6 +20,7 @@ interface Props {
   onMode: (m: '2d' | '3d') => void;
   onSide: (s: 'top' | 'bottom') => void;
   onExport: () => void;
+  exporting?: boolean;
   onError?: (message: string) => void;
 }
 
@@ -32,6 +33,7 @@ interface GlApi {
   zoomBy: (f: number) => void;
   fit: () => void;
   invalidate: () => void;
+  setGeometry: (geom: BoardGeom) => void;
 }
 
 // ЕДИНЫЙ WebGL-вьювер (как у JLCPCB): одна сцена из векторной геометрии платы (boardGeom),
@@ -40,10 +42,13 @@ interface GlApi {
 // пан/зум меняют ТОЛЬКО матрицу камеры → 60 fps, идеальная резкость на любом масштабе,
 // ноль перерисовок геометрии (в отличие от SVG, где смена viewBox перерисовывала всё).
 // Кадры рисуются ПО ТРЕБОВАНИЮ (движение камеры/смена фона/слоёв) — без нагрузки в простое.
-export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMode, onSide, onExport, onError }: Props) {
+export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMode, onSide, onExport, exporting, onError }: Props) {
   const mountRef = useRef<HTMLDivElement>(null);
   const apiRef = useRef<GlApi | null>(null);
   const builtRef = useRef<BuiltBoard | null>(null);
+  const geomRef = useRef(geom);
+  geomRef.current = geom;
+  const hasGeometry = geom !== null;
   const enabledRef = useRef(enabled);
   enabledRef.current = enabled;
   const modeRef = useRef({ mode, side });
@@ -61,9 +66,10 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
   useEffect(() => { apiRef.current?.setMode(mode, side); }, [mode, side]);
   // toggle видимости слоёв — мгновенно, без пересборки сцены
   useEffect(() => { builtRef.current?.setVisible(enabled); apiRef.current?.invalidate(); }, [enabled]);
+  useEffect(() => { if (geom) apiRef.current?.setGeometry(geom); }, [geom]);
 
   useEffect(() => {
-    if (!geom) return;
+    if (!hasGeometry) return;
     let cancelled = false;
     let cleanup = () => {};
     (async () => {
@@ -73,13 +79,15 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
         const THREE = await import('three');
         const { OrbitControls } = await import('three/addons/controls/OrbitControls.js');
         if (cancelled) return;
+        const initialGeom = geomRef.current;
+        if (!initialGeom) return;
 
-        const mmW = geom.mmW || 100;
-        const mmH = geom.mmH || 80;
+        const mmW = initialGeom.mmW || 100;
+        const mmH = initialGeom.mmH || 80;
         const diag = Math.hypot(mmW, mmH) || 100;
-        const thickness = geom.thickness;
+        const thickness = initialGeom.thickness;
 
-        const built = assembleBoard(THREE, geom);
+        let built = assembleBoard(THREE, initialGeom);
         if (cancelled) { built.dispose(); return; }
         builtRef.current = built;
         cleanup = () => { built.dispose(); builtRef.current = null; };
@@ -265,6 +273,19 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
         apiRef.current = {
           setBg: (c) => { scene.background = new THREE.Color(c); invalidate(); },
           setProj: swapProj, setMode, zoomBy, fit, invalidate,
+          setGeometry: (next) => {
+            try {
+              const replacement = assembleBoard(THREE, next);
+              replacement.setVisible(enabledRef.current);
+              scene.remove(built.group); built.dispose();
+              built = replacement; builtRef.current = built;
+              scene.add(built.group); invalidate();
+            } catch (e) {
+              const message = e instanceof Error ? e.message : String(e);
+              if (onError) onError(message);
+              else setStatus('Ошибка 3D: ' + message);
+            }
+          },
         };
         setStatus('');
 
@@ -311,9 +332,9 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
     })();
     return () => { cancelled = true; cleanup(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [geom]);
+  }, [hasGeometry]); // смена отверстий заменяет меши, сохраняя canvas, камеру и controls
 
-  const overlay = !geom ? (progress || 'Построение 3D-геометрии…') : status;
+  const overlay = progress || (!geom ? 'Построение 3D-геометрии…' : status);
   return (
     <>
       <div class="viewer-toolbar">
@@ -327,7 +348,7 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
             <button title="Уменьшить" onClick={() => apiRef.current?.zoomBy(1 / 1.4)}>−</button>
             <button title="Увеличить" onClick={() => apiRef.current?.zoomBy(1.4)}>+</button>
             <button title="Вписать" onClick={() => apiRef.current?.fit()}>⤢</button>
-            <button title="Сохранить PNG" onClick={onExport}>PNG</button>
+            <button title="Сохранить PNG" disabled={exporting} onClick={onExport}>{exporting ? 'PNG…' : 'PNG'}</button>
           </>
         ) : (
           <>

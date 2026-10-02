@@ -9,6 +9,7 @@ interface Props {
   viewBox: [number, number, number, number] | null;
   onSide: (s: 'top' | 'bottom') => void;
   onExport: () => void;
+  exporting?: boolean;
   on3D: () => void;
   can3D?: boolean;
   /** текущий кадр (координаты viewBox) — чтобы GL-вьювер продолжил вид с того же места */
@@ -29,7 +30,7 @@ const BG2D: Record<string, string> = {
 // На тяжёлых платах каждая смена viewBox = полная перерисовка SVG (сотни мс) → жест
 // ведём CSS-transform'ом обёртки (GPU-композитинг, плавно), а настоящий viewBox
 // коммитим с дебаунсом после остановки жеста — тогда снова резкий вектор.
-export function Viewer2D({ topSvg, bottomSvg, side, viewBox, onSide, onExport, on3D, onViewChange, can3D = true }: Props) {
+export function Viewer2D({ topSvg, bottomSvg, side, viewBox, onSide, onExport, exporting, on3D, onViewChange, can3D = true }: Props) {
   const stageRef = useRef<HTMLDivElement>(null);
   const boxRef = useRef<HTMLDivElement | null>(null); // обёртка SVG для transform-жеста
   const svgRef = useRef<SVGSVGElement | null>(null);
@@ -200,7 +201,7 @@ export function Viewer2D({ topSvg, bottomSvg, side, viewBox, onSide, onExport, o
         <button title="Уменьшить" onClick={() => zoomBy(1 / 1.4)}>−</button>
         <button title="Увеличить" onClick={() => zoomBy(1.4)}>+</button>
         <button title="Вписать" onClick={fit}>⤢</button>
-        <button title="Сохранить PNG" onClick={onExport}>PNG</button>
+        <button title="Сохранить PNG" disabled={exporting} onClick={onExport}>{exporting ? 'PNG…' : 'PNG'}</button>
         <div class="seg" title="Фон (виден сквозь отверстия)">
           <button class={bg === 'graphite' ? 'on' : ''} onClick={() => setBg('graphite')}>Тёмный</button>
           <button class={bg === 'white' ? 'on' : ''} onClick={() => setBg('white')}>Белый</button>

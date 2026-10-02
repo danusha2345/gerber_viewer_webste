@@ -45,6 +45,8 @@ export type GeomScope = 'base' | 'copperTop' | 'copperBottom' | 'maskTop' | 'mas
 export interface ComputeOpts {
   data: Plot3DData;
   holes: Hole[];
+  /** Фрезерованные пазы выбранных drill-файлов; size.units сохраняется для каждого дерева. */
+  routes?: PlotObj[][];
   viewBox: [number, number, number, number] | null;
   units: 'mm' | 'in';
   thickness: number;
@@ -75,7 +77,7 @@ const arcSweep = (s: Extract<PathSeg, { type: 'arc' }>, a0: number, a1: number):
 };
 
 export function computeBoardGeom(opts: ComputeOpts): BoardGeom {
-  const { data, holes, viewBox, units, thickness, scope, onProgress } = opts;
+  const { data, holes, routes = [], viewBox, units, thickness, scope, onProgress } = opts;
   const boardK = units === 'in' ? 25.4 : 1;
   const vb = viewBox ?? [0, 0, 100000, 80000];
   const cx = ((vb[0] + vb[2] / 2) / 1000) * boardK;
@@ -336,7 +338,7 @@ export function computeBoardGeom(opts: ComputeOpts): BoardGeom {
   // Порядок важен: дорожка/пятак, нарисованные dark ПОСЛЕ clear-зазора (типичный bottom-полив с термо-
   // антипадами), должны остаться. Наивное union(всех dark)−union(всех clear) их стирает → инверсия
   // заливки и пропажа колец/дорожек на bottom. Отверстия вычитаются на вызывающей стороне.
-  const layerRegion = (tree: PlotObj[] | null, strokes = true): Contours => {
+  const layerRegion = (tree: PlotObj[] | null, strokes = true, routing = false): Contours => {
     if (!tree) return [];
     const k = layerK(tree);
     const maxLen = Math.hypot(mmW, mmH);
@@ -383,23 +385,35 @@ export function computeBoardGeom(opts: ComputeOpts): BoardGeom {
           for (let i = 0; i + 1 < pts.length; i++) {
             const [x1, y1] = pts[i], [x2, y2] = pts[i + 1];
             const dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy);
-            if (len > maxLen) continue;
+            if (!routing && len > maxLen) continue;
             if (len >= 1e-3) {
               const nx = (-dy / len) * hw, ny = (dx / len) * hw;
               run.push(ccw([x1 + nx, y1 + ny, x2 + nx, y2 + ny, x2 - nx, y2 - ny, x1 - nx, y1 - ny]));
             }
           }
           // круглые концы/стыки (как круглая апертура Gerber) — иначе на изломах дорожки щели.
-          // Внутренние точки дуги не скругляем: шаг мелкий, щелей не видно.
+          // Routing скругляет и внутренние стыки дуги: иначе паз теряет площадь.
           const [fx, fy] = pts[0], [lx, ly] = pts[pts.length - 1];
           run.push(circle(fx, fy, hw));
           run.push(circle(lx, ly, hw));
+          if (routing && s.type === 'arc') for (const [x, y] of pts.slice(1, -1)) run.push(circle(x, y, hw));
         }
       }
     }
     flush();
     return region;
   };
+
+  // Routing Excellon уже плоттится как stroke реальной ширины инструмента, без
+  // быстрых G00-переездов. Flash-отверстия учтены в holes, поэтому pads исключены.
+  // Одинаковый winding с кругами важен: иначе перекрытие паза и сверла взаимно
+  // погасится по NONZERO. Медь/стволы, как у круглых отверстий, на радиусе 0.95.
+  const routeRegion = (scale: number): Contours => routes.flatMap((tree) => layerRegion(tree.filter((o) =>
+    o.type === 'size' || (o.type === 'stroke' && Number.isFinite(o.width) && (o.width as number) > 0))
+    .map((o) => o.type === 'stroke' ? { ...o, width: (o.width as number) * scale } : o), true, true).map(reverse));
+  const routePolys = routeRegion(BARREL_K);
+  holePolys.push(...routePolys);
+  holeFull.push(...routeRegion(1));
 
   // треугольный суп слоя: триангуляция контуров (CCW заливки + CW дыры) на высоте z —
   // в wasm (union+ear-clip, быстро); libtess остаётся страховкой на случай отказа
@@ -538,6 +552,29 @@ export function computeBoardGeom(opts: ComputeOpts): BoardGeom {
   if (withBase) {
     parts.push({ role: 'base', mat: 'fr4', positions: plate(true) }); // с отверстиями — сверловка вкл
     parts.push({ role: 'baseSolid', mat: 'fr4', positions: plate(false) }); // сплошная — сверловка выкл
+    if (routePolys.length) {
+      // Стенки металлизации — только сохранившиеся границы паза. Difference
+      // обрезает их по outline, внутренним вырезам и пересекающимся сверлениям;
+      // новые границы самого outline не получают медный борт.
+      const cutBoard = safeC(() => difference(boardRegion, holePolys), boardRegion);
+      const onRouteEdge = (x: number, y: number): boolean => routePolys.some((c) => {
+        for (let i = 0; i < c.length; i += 2) {
+          const j = (i + 2) % c.length, dx = c[j] - c[i], dy = c[j + 1] - c[i + 1];
+          const len = Math.hypot(dx, dy), dot = (x - c[i]) * dx + (y - c[i + 1]) * dy;
+          if (len > 0 && dot >= -1e-5 * len && dot <= len * len + 1e-5 * len &&
+              Math.abs((x - c[i]) * dy - (y - c[i + 1]) * dx) <= 1e-5 * len) return true;
+        }
+        return false;
+      });
+      const walls: number[] = [], hz = T / 2 * 1.06;
+      for (const c of cutBoard) for (let i = 0; i < c.length; i += 2) {
+        const j = (i + 2) % c.length, x1 = c[i], y1 = c[i + 1], x2 = c[j], y2 = c[j + 1];
+        if (!onRouteEdge((x1 + x2) / 2, (y1 + y2) / 2)) continue;
+        walls.push(x1, y1, -hz, x2, y2, -hz, x2, y2, hz,
+          x1, y1, -hz, x2, y2, hz, x1, y1, hz);
+      }
+      if (walls.length) parts.push({ role: 'drill', mat: 'cu', positions: new Float32Array(walls) });
+    }
   }
 
   // === слои сверху/снизу. Стек (снаружи внутрь): паста → шелк → маска(зелёная, КРОМЕ окон)

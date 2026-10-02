@@ -1,10 +1,11 @@
 // Плоттинг слоёв в image-tree (структурные фигуры) для построения ВЕКТОРНОЙ 3D-геометрии.
 // Выполняется в воркере (gerber-parser → gerber-plotter).
 // @sctg/* CJS под type:module — берём через namespace (см. detect.ts).
+import { detectDrillFormat } from './detect';
 import * as gpNs from '@sctg/gerber-parser';
 import * as plNs from '@sctg/gerber-plotter';
 const gerberParser = (((gpNs as Record<string, unknown>).default ?? gpNs) as
-  (opts: { filetype?: 'gerber' | 'drill' }) => NodeJS.ReadWriteStream);
+  (opts: { filetype?: 'gerber' | 'drill'; places?: [number, number]; zero?: 'L' | 'T' }) => NodeJS.ReadWriteStream);
 const plotterFactory = (((plNs as Record<string, unknown>).default ?? plNs) as
   (opts?: { plotAsOutline?: boolean }) => NodeJS.ReadWriteStream);
 
@@ -44,7 +45,10 @@ export interface Plot3DData {
 /** Плоттинг одного файла слоя в image-tree. */
 export function plotLayer(content: string, filetype: 'gerber' | 'drill', outline = false): Promise<PlotObj[]> {
   return new Promise((resolve, reject) => {
-    const parser = gerberParser({ filetype });
+    // Тот же формат Excellon, что у SVG и парсера круглых отверстий: без заголовка
+    // фиксированные координаты иначе могут сдвинуть фрезерованные пазы в 10 раз.
+    const fmt = filetype === 'drill' ? detectDrillFormat(content) : null;
+    const parser = gerberParser(fmt ? { filetype, places: fmt.places, zero: fmt.zero } : { filetype });
     const plotter = plotterFactory(outline ? { plotAsOutline: true } : undefined);
     const out: PlotObj[] = [];
     parser.on('error', reject);

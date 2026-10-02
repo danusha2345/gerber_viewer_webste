@@ -13,6 +13,7 @@ export interface GeomTaskParams {
   side: 'top' | 'bottom';
   texts: { copper?: string; mask?: string; silk?: string; paste?: string };
   holes: { x: number; y: number; d: number }[];
+  routes?: PlotObj[][];
   viewBox: [number, number, number, number] | null;
   units: 'mm' | 'in';
   thickness: number;
@@ -53,7 +54,7 @@ self.onmessage = async (e: MessageEvent<GeomTaskParams | { cuSolid: Contours }>)
     }
     await clipReady;
     const geom = computeBoardGeom({
-      data, holes: msg.holes, viewBox: msg.viewBox, units: msg.units, thickness: msg.thickness,
+      data, holes: msg.holes, routes: msg.routes, viewBox: msg.viewBox, units: msg.units, thickness: msg.thickness,
       scope, cuSolid,
       onCuSolid: msg.part === 'copper' ? (c) => w.postMessage({ cuSolid: c }) : undefined,
       onProgress: (m) => w.postMessage({ progress: m }),

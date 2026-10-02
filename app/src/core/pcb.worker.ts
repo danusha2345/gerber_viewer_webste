@@ -9,6 +9,7 @@ import { computeBoardGeom, type BoardGeom, type GeomPart } from './boardGeom';
 import { initClip, type Contours } from './clip';
 import { cacheGet, cachePut, geomCacheKey } from './geomCache';
 import { indexGeometry } from './indexGeometry';
+import { drillForMapping, routesForMapping } from './drillSelection';
 import type { GeomTaskParams } from './geomTask.worker';
 import type { MappingEntry, UnzipLayer } from './analysis';
 import type { AnalyzeResult, Detection, LayerSide, LayerType } from './types';
@@ -22,7 +23,6 @@ export interface UnzipResult {
 }
 export interface Build3DParams {
   mapping: MappingEntry[];
-  holes: { x: number; y: number; d: number }[];
   viewBox: [number, number, number, number] | null;
   units: 'mm' | 'in';
 }
@@ -69,6 +69,7 @@ type SideTexts = { copper?: string; mask?: string; silk?: string; paste?: string
 type BoardTexts = { top: SideTexts; bottom: SideTexts; outline?: string };
 type GeomCommon = {
   holes: { x: number; y: number; d: number }[];
+  routes: PlotObj[][];
   viewBox: [number, number, number, number] | null;
   units: 'mm' | 'in';
   thickness: number;
@@ -135,8 +136,11 @@ async function buildLocal(texts: BoardTexts, common: GeomCommon, clipReady: Prom
 // Вычисление 3D-геометрии: кэш IndexedDB → параллельные задачи → локальный фолбэк.
 // Всё вне главного потока; наружу уходят transferable Float32Array (см. boardGeom.ts).
 async function doBuild3d(p: Build3DParams, id: number): Promise<{ result: BoardGeom; transfer: Transferable[] }> {
-  const { mapping, holes, viewBox, units } = p;
+  const { mapping, viewBox, units } = p;
   const onProgress = (msg: string) => post({ id, progress: msg });
+  onProgress('3D: сверловка выбранных файлов…');
+  const [drill, routes] = await Promise.all([drillForMapping(FILES, mapping), routesForMapping(FILES, mapping)]);
+  const holes = drill.positions;
   // тексты ВСЕХ слоёв по типу/стороне (без учёта видимости) — toggle потом только скрывает меши
   const find = (type: LayerType, side: LayerSide) =>
     mapping.find((m) => m.type === type && m.side === side && FILES[m.name] != null)?.name;
@@ -159,7 +163,7 @@ async function doBuild3d(p: Build3DParams, id: number): Promise<{ result: BoardG
   const thickness = Math.max(0.8, Math.min(mmW, mmH) * 0.016);
 
   // кэш готовой геометрии: та же плата (тексты слоёв + отверстия + габариты) — мгновенно
-  const cacheKey = await geomCacheKey([texts, holes, viewBox, units, thickness]);
+  const cacheKey = await geomCacheKey([texts, holes, routes, viewBox, units, thickness]);
   if (cacheKey) {
     const cached = await cacheGet(cacheKey);
     if (cached) return { result: cached, transfer: geomTransfers(cached) };
@@ -169,7 +173,7 @@ async function doBuild3d(p: Build3DParams, id: number): Promise<{ result: BoardG
   // Тот же outline-плоттинг, что у pcb-stackup в SVG: сегменты соединяются по концам,
   // микрозазоры до 0,00011 мм закрываются. Дерево небольшое — парсим один раз для всех задач.
   const outline = texts.outline != null ? await plotLayer(texts.outline, 'gerber', true).catch(() => null) : null;
-  const common: GeomCommon = { holes, viewBox, units, thickness, outline };
+  const common: GeomCommon = { holes, routes, viewBox, units, thickness, outline };
   const geom = await buildParallel(texts, common, clipReady, onProgress)
     .catch(() => buildLocal(texts, common, clipReady, onProgress));
   // Хэш и нормали строятся вне UI; кэш и transfer содержат уже компактные буферы.

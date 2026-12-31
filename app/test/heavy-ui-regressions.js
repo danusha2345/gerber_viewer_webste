@@ -1,7 +1,7 @@
 // Production-браузерный прогон через Playwright CLI run-code, НЕ @playwright/test.
 // Из корня repo: playwright-cli open http://127.0.0.1:5178/?gvTestLabel=local
 // playwright-cli snapshot; playwright-cli run-code --filename app/test/heavy-ui-regressions.js
-// Для deploy открыть https://gbview.danik2files.ru/?gvTestLabel=public.
+// Для deploy открыть https://danusha2345.github.io/gerber_viewer_webste/?gvTestLabel=public.
 // ZIP читаются локальным Playwright controller через setInputFiles; на сервер не уходят.
 // Опции query: gvTestFixtureRoot, gvTestOutput, gvTestBoards (имена через запятую),
 // gvTestWarm=0, gvTestSynthetic=0, gvTestBoards=0, gvTestOutline=1, gvTestFailure=1,
@@ -11,7 +11,7 @@
 async (page) => {
   const config = new URL(page.url());
   const base = config.searchParams.get('gvTestBase') || `${config.origin}${config.pathname}`;
-  const fixtureRoot = config.searchParams.get('gvTestFixtureRoot') || '/home/danik/Projects_and_coding/gerber_viewer_webste/test-data/real';
+  const fixtureRoot = config.searchParams.get('gvTestFixtureRoot') || 'test-data/real';
   const output = config.searchParams.get('gvTestOutput') || '.scratch';
   const label = config.searchParams.get('gvTestLabel') || config.hostname.replaceAll('.', '-');
   const boards = config.searchParams.get('gvTestBoards') === '0' ? [] : (config.searchParams.get('gvTestBoards') || 'heavy_beagleboard_xm_6layer_allegro.zip,heavy_imx8mp_som_6layer.zip,heavy_imx8mp_evb_4layer.zip,ekf2_multilayer_6copper.zip').split(',');

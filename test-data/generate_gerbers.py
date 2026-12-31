@@ -25,7 +25,7 @@ def gerber_header(file_function):
     return [
         "G04 Synthetic test gerber (generated)*",
         f"%TF.FileFunction,{file_function}*%",
-        "%TF.GenerationSoftware,danik,gerber-viewer-tests,1.0*%",
+        "%TF.GenerationSoftware,gerber-viewer,gerber-viewer-tests,1.0*%",
         "%FSLAX46Y46*%",
         "%MOMM*%",
         "G01*",

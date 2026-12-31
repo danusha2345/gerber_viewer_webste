@@ -1,21 +1,21 @@
 #!/usr/bin/env python3
-"""Деплой готовой статики на прежний homesrv с бэкапом и сверкой SHA-256."""
+"""Деплой готовой статики на удалённый сервер по SSH с бэкапом и сверкой SHA-256."""
 import argparse
 import hashlib
 import json
+import os
 import re
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "homesrv"]
 
 REMOTE = r'''
 import hashlib, json, os, pwd, shutil, tempfile
 from pathlib import Path
 stage = Path(STAGE)
-live = Path('/var/www/gbview')
+live = Path(LIVE_DIR)
 info = json.loads((stage / 'build-info.json').read_text())
 def digest(path): return hashlib.sha256(path.read_bytes()).hexdigest()
 for name, expected in info['files_sha256'].items():
@@ -24,13 +24,13 @@ for name, expected in info['files_sha256'].items():
         raise RuntimeError('Некорректный путь artifact: ' + name)
     if digest(source) != expected: raise RuntimeError('Upload SHA mismatch: ' + name)
 if live.is_symlink() or not live.is_dir(): raise RuntimeError('Неожиданный DocumentRoot')
-backup = Path('/var/www/gbview-backups') / JOB
+backup = Path(BACKUP_DIR) / JOB
 backup.parent.mkdir(exist_ok=True)
 shutil.copytree(live, backup, symlinks=True)
 backup_hashes = {str(p.relative_to(backup)): digest(p) for p in backup.rglob('*') if p.is_file()}
 live_hashes = {str(p.relative_to(live)): digest(p) for p in live.rglob('*') if p.is_file()}
 if backup_hashes != live_hashes: raise RuntimeError('Backup SHA mismatch')
-owner = pwd.getpwnam('www-data')
+owner = pwd.getpwnam(OWNER)
 def publish(source):
     # Хэшированные assets сначала; входные документы и marker — последними.
     order = {'gerber-bridge.js': 1, 'demo.html': 2, 'index.html': 3, 'build-info.json': 4}
@@ -39,7 +39,7 @@ def publish(source):
     for p in files:
         target = live / p.relative_to(source)
         target.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(dir=target.parent, prefix='.gbview-', delete=False) as f:
+        with tempfile.NamedTemporaryFile(dir=target.parent, prefix='.gerber-viewer-', delete=False) as f:
             tmp = Path(f.name)
             f.write(p.read_bytes())
             f.flush(); os.fsync(f.fileno())
@@ -65,6 +65,14 @@ def main():
     args = parser.parse_args()
     if not re.fullmatch(r'[0-9a-f]{40}', args.revision):
         parser.error('Нужен полный Git SHA')
+    ssh_host = os.environ.get('DEPLOY_SSH_HOST', '').strip()
+    if not ssh_host:
+        parser.error('Задайте переменную окружения DEPLOY_SSH_HOST (например, user@your-server)')
+    stage_prefix = os.environ.get('DEPLOY_REMOTE_STAGE_PREFIX', '/tmp/gerber-viewer-dist-')
+    live_dir = os.environ.get('DEPLOY_LIVE_DIR', '/var/www/gerber-viewer')
+    backup_dir = os.environ.get('DEPLOY_BACKUP_DIR', '/var/www/gerber-viewer-backups')
+    owner = os.environ.get('DEPLOY_OWNER', 'www-data')
+    ssh = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', ssh_host]
     if subprocess.check_output(['jj', 'diff', '--summary'], cwd=ROOT, text=True).strip():
         parser.error('Перед деплоем зафиксируйте рабочие изменения')
     revision = subprocess.check_output(['jj', '--ignore-working-copy', 'log', '-r', '@-',
@@ -88,11 +96,18 @@ def main():
               for p in sorted(dist.rglob('*')) if p.is_file() and p.name != 'build-info.json'}
     info = {'source_commit': args.revision, 'built_at_utc': now.isoformat(), 'files_sha256': hashes}
     (dist / 'build-info.json').write_text(json.dumps(info, indent=2) + '\n')
-    stage = '/home/danik/gbview-dist-' + job
+    stage = stage_prefix + job
     subprocess.run(['rsync', '-az', '--checksum', '-e', 'ssh -o BatchMode=yes -o ConnectTimeout=10',
-                    str(dist) + '/', 'homesrv:' + stage + '/'], check=True, timeout=120)
-    code = 'STAGE=' + repr(stage) + '\nJOB=' + repr(job) + '\n' + REMOTE
-    subprocess.run(SSH + ['sudo -n python3 -'], input=code, text=True, check=True, timeout=120)
+                    str(dist) + '/', ssh_host + ':' + stage + '/'], check=True, timeout=120)
+    code = (
+        'STAGE=' + repr(stage) + '\n'
+        'JOB=' + repr(job) + '\n'
+        'LIVE_DIR=' + repr(live_dir) + '\n'
+        'BACKUP_DIR=' + repr(backup_dir) + '\n'
+        'OWNER=' + repr(owner) + '\n'
+        + REMOTE
+    )
+    subprocess.run(ssh + ['sudo -n python3 -'], input=code, text=True, check=True, timeout=120)
     print('Деплой файлов проверен; далее необходим внешний HTTPS/browser smoke.')
 
 

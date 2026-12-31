@@ -1,5 +1,6 @@
 // Метаданные типов слоёв: подписи, цвета (для панели слоёв), списки для select'ов.
 import type { LayerSide, LayerType } from './types';
+import { translateLayerSide, translateLayerType, type Locale } from './i18n';
 
 export const LAYER_TYPES: LayerType[] = [
   'copper', 'soldermask', 'silkscreen', 'solderpaste', 'outline', 'drill', 'drawing', 'unknown',
@@ -29,3 +30,9 @@ export const TYPE_COLOR: Record<LayerType, string> = {
   drawing: '#7f8da6',
   unknown: '#ef5350',
 };
+
+export const getTypeLabel = (type: LayerType, locale: Locale): string =>
+  translateLayerType(type, locale);
+
+export const getSideLabel = (side: LayerSide | string | null | undefined, locale: Locale): string =>
+  translateLayerSide(side, locale);

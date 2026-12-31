@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { BoardGeom } from '../core/boardGeom';
 import { assembleBoard, type BuiltBoard } from '../core/buildBoard';
+import { translate, translateProgress, type Locale } from '../core/i18n';
 
 /** начальный кадр 2D (продолжение вида SVG-вьювера): смещение центра от центра платы
  *  в мм (y вверх) + высота кадра в мм */
@@ -22,6 +23,7 @@ interface Props {
   onExport: () => void;
   exporting?: boolean;
   onError?: (message: string) => void;
+  locale: Locale;
 }
 
 const BG: Record<string, number> = { graphite: 0x0e1726, white: 0xf2f4f8, gray: 0x808691, black: 0x000000 };
@@ -42,7 +44,9 @@ interface GlApi {
 // пан/зум меняют ТОЛЬКО матрицу камеры → 60 fps, идеальная резкость на любом масштабе,
 // ноль перерисовок геометрии (в отличие от SVG, где смена viewBox перерисовывала всё).
 // Кадры рисуются ПО ТРЕБОВАНИЮ (движение камеры/смена фона/слоёв) — без нагрузки в простое.
-export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMode, onSide, onExport, exporting, onError }: Props) {
+export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMode, onSide, onExport, exporting, onError, locale }: Props) {
+  const t = (key: Parameters<typeof translate>[1], vars?: Record<string, string | number>) =>
+    translate(locale, key, vars);
   const mountRef = useRef<HTMLDivElement>(null);
   const apiRef = useRef<GlApi | null>(null);
   const builtRef = useRef<BuiltBoard | null>(null);
@@ -57,7 +61,8 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
   // сохранённые виды per-режим (переключение 2D↔3D не теряет камеру)
   const cam3d = useRef<{ pos: [number, number, number]; tgt: [number, number, number]; zoom: number } | null>(null);
   const cam2d = useRef<{ tgt: [number, number, number]; zoom: number } | null>(null);
-  const [status, setStatus] = useState('Построение 3D…');
+  const [status, setStatus] = useState<'building' | 'error' | ''>('building');
+  const [statusMsg, setStatusMsg] = useState('');
   const [bg, setBg] = useState<keyof typeof BG>('graphite');
   const bgRef = useRef(bg);
   bgRef.current = bg;
@@ -116,7 +121,7 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
           if (!cancelled) {
             const message = 'WebGL context lost';
             if (onError) onError(message);
-            else setStatus('Ошибка 3D: ' + message);
+            else { setStatus('error'); setStatusMsg(message); }
           }
         };
         renderer.domElement.addEventListener('webglcontextlost', onContextLost);
@@ -315,11 +320,12 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
             } catch (e) {
               const message = e instanceof Error ? e.message : String(e);
               if (onError) onError(message);
-              else setStatus('Ошибка 3D: ' + message);
+              else { setStatus('error'); setStatusMsg(message); }
             }
           },
         };
         setStatus('');
+        setStatusMsg('');
 
         let raf = 0;
         const loop = () => {
@@ -359,7 +365,7 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
         if (!cancelled) {
           const message = e instanceof Error ? e.message : String(e);
           if (onError) onError(message);
-          else setStatus('Ошибка 3D: ' + message);
+          else { setStatus('error'); setStatusMsg(message); }
         }
       }
     })();
@@ -367,36 +373,44 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasGeometry]); // смена отверстий заменяет меши, сохраняя canvas, камеру и controls
 
-  const overlay = progress || (!geom ? 'Построение 3D-геометрии…' : status);
+  const overlay = progress
+    ? translateProgress(progress, locale)
+    : !geom
+      ? t('viewer.building3dGeom')
+      : status === 'building'
+        ? t('viewer.building3d')
+        : status === 'error'
+          ? t('viewer.error3d', { error: statusMsg })
+          : '';
   return (
     <>
       <div class="viewer-toolbar">
         {mode === '2d' ? (
           <>
             <div class="seg">
-              <button class={side === 'top' ? 'on' : ''} onClick={() => onSide('top')}>Верх</button>
-              <button class={side === 'bottom' ? 'on' : ''} onClick={() => onSide('bottom')}>Низ</button>
+              <button class={side === 'top' ? 'on' : ''} onClick={() => onSide('top')}>{t('viewer.top')}</button>
+              <button class={side === 'bottom' ? 'on' : ''} onClick={() => onSide('bottom')}>{t('viewer.bottom')}</button>
             </div>
-            <button title="3D-просмотр" onClick={() => onMode('3d')}>3D</button>
-            <button title="Уменьшить" onClick={() => apiRef.current?.zoomBy(1 / 1.4)}>−</button>
-            <button title="Увеличить" onClick={() => apiRef.current?.zoomBy(1.4)}>+</button>
-            <button title="Вписать" onClick={() => apiRef.current?.fit()}>⤢</button>
-            <button title="Сохранить PNG" disabled={exporting} onClick={onExport}>{exporting ? 'PNG…' : 'PNG'}</button>
+            <button title={t('viewer.to3dTitle')} onClick={() => onMode('3d')}>{t('viewer.to3d')}</button>
+            <button title={t('viewer.zoomOut')} onClick={() => apiRef.current?.zoomBy(1 / 1.4)}>−</button>
+            <button title={t('viewer.zoomIn')} onClick={() => apiRef.current?.zoomBy(1.4)}>+</button>
+            <button title={t('viewer.fit')} onClick={() => apiRef.current?.fit()}>⤢</button>
+            <button title={t('viewer.exportPngTitle')} disabled={exporting} onClick={onExport}>{exporting ? t('viewer.exportingPng') : t('viewer.exportPng')}</button>
           </>
         ) : (
           <>
-            <button title="Вернуться к 2D" onClick={() => onMode('2d')}>← 2D</button>
-            <div class="seg" title="Проекция">
-              <button class={proj === 'persp' ? 'on' : ''} onClick={() => setProj('persp')}>Перспектива</button>
-              <button class={proj === 'ortho' ? 'on' : ''} onClick={() => setProj('ortho')}>Орто</button>
+            <button title={t('viewer.to2dTitle')} onClick={() => onMode('2d')}>{t('viewer.to2d')}</button>
+            <div class="seg" title={t('viewer.projTitle')}>
+              <button class={proj === 'persp' ? 'on' : ''} onClick={() => setProj('persp')}>{t('viewer.persp')}</button>
+              <button class={proj === 'ortho' ? 'on' : ''} onClick={() => setProj('ortho')}>{t('viewer.ortho')}</button>
             </div>
           </>
         )}
-        <div class="seg" title="Фон">
-          <button class={bg === 'graphite' ? 'on' : ''} onClick={() => setBg('graphite')}>Тёмный</button>
-          <button class={bg === 'white' ? 'on' : ''} onClick={() => setBg('white')}>Белый</button>
-          <button class={bg === 'gray' ? 'on' : ''} onClick={() => setBg('gray')}>Серый</button>
-          <button class={bg === 'black' ? 'on' : ''} onClick={() => setBg('black')}>Чёрный</button>
+        <div class="seg" title={t('viewer.bgTitle')}>
+          <button class={bg === 'graphite' ? 'on' : ''} onClick={() => setBg('graphite')}>{t('viewer.bgGraphite')}</button>
+          <button class={bg === 'white' ? 'on' : ''} onClick={() => setBg('white')}>{t('viewer.bgWhite')}</button>
+          <button class={bg === 'gray' ? 'on' : ''} onClick={() => setBg('gray')}>{t('viewer.bgGray')}</button>
+          <button class={bg === 'black' ? 'on' : ''} onClick={() => setBg('black')}>{t('viewer.bgBlack')}</button>
         </div>
       </div>
       <div ref={mountRef} class="viewer-gl-stage" />

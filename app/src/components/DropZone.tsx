@@ -1,6 +1,26 @@
 import { useState, useRef } from 'preact/hooks';
+import { DONATE_URL, translate, type Locale } from '../core/i18n';
 
-export function DropZone({ onFile }: { onFile: (f: File) => void }) {
+export function DonateBadge({ locale }: { locale: Locale }) {
+  return (
+    <a
+      class="donate-pill"
+      href={DONATE_URL}
+      target="_blank"
+      rel="noopener noreferrer"
+      title={translate(locale, 'app.donateTitle')}
+    >
+      <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+        <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z" />
+      </svg>
+      <span>{translate(locale, 'app.donate')}</span>
+    </a>
+  );
+}
+
+export function DropZone({ onFile, locale }: { onFile: (f: File) => void; locale: Locale }) {
+  const t = (key: Parameters<typeof translate>[1], vars?: Record<string, string | number>) =>
+    translate(locale, key, vars);
   const [drag, setDrag] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -25,7 +45,7 @@ export function DropZone({ onFile }: { onFile: (f: File) => void }) {
       const blob = await resp.blob();
       onFile(new File([blob], name, { type: 'application/zip' }));
     } catch (e) {
-      setSampleError(`Не удалось загрузить пример: ${e instanceof Error ? e.message : String(e)}`);
+      setSampleError(e instanceof Error ? e.message : String(e));
     } finally { setLoadingSample(false); }
   };
 
@@ -41,8 +61,8 @@ export function DropZone({ onFile }: { onFile: (f: File) => void }) {
         role="button"
       >
         <div class="ico">📂</div>
-        <div class="big">Перетащите .zip с Gerber/Excellon</div>
-        <div class="muted small">или нажмите, чтобы выбрать файл — обработка только в браузере, ничего не отправляется на сервер</div>
+        <div class="big">{t('dropzone.title')}</div>
+        <div class="muted small">{t('dropzone.subtitle')}</div>
         <input
           ref={inputRef}
           type="file"
@@ -55,13 +75,13 @@ export function DropZone({ onFile }: { onFile: (f: File) => void }) {
       <div class="row" style="margin-top:16px;justify-content:center">
         <button class="sample-btn" disabled={loadingSample}
           onClick={(e) => { e.stopPropagation(); loadSample(DEMO_SAMPLE); }}>
-          {loadingSample ? 'Загрузка примера…' : '📋 Открыть пример платы'}
+          {loadingSample ? t('dropzone.sampleLoading') : t('dropzone.sampleBtn')}
         </button>
       </div>
-      {sampleError && <div class="row small muted" style="margin-top:8px;justify-content:center">{sampleError}</div>}
+      {sampleError && <div class="row small muted" style="margin-top:8px;justify-content:center">{t('dropzone.sampleError', { error: sampleError })}</div>}
       {DEV && (
         <div class="row small muted" style="margin-top:10px;justify-content:center;flex-wrap:wrap">
-          <span>примеры (dev):</span>
+          <span>{t('dropzone.devSamples')}</span>
           {SAMPLES.map((s) => (
             <button key={s} class="small" style="padding:3px 8px" onClick={(e) => { e.stopPropagation(); loadSample(s); }}>
               {s.replace('.zip', '')}
@@ -69,6 +89,9 @@ export function DropZone({ onFile }: { onFile: (f: File) => void }) {
           ))}
         </div>
       )}
+      <div class="dz-donate">
+        <DonateBadge locale={locale} />
+      </div>
       </div>
     </div>
   );

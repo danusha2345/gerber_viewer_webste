@@ -74,26 +74,9 @@ npx --yes --package @playwright/cli playwright-cli -s=gerber-mobile close
 
 ## Онлайн-демо и деплой
 
-Демо для заказчика: **https://gbview.danik2files.ru** (статика на homesrv, Apache + Let's Encrypt).
+Онлайн-демо: **https://danusha2345.github.io/gerber_viewer_webste/** (GitHub Pages).
 - `/` — вьювер (есть кнопка «Открыть пример платы», чтобы попробовать без своих файлов).
 - `/demo.html` — демо полной воронки (вьювер в iframe + калькулятор + Contact Form 7), `gerber-bridge.js`.
-
-**Обновление демо** (build локально, на сервер только `dist/`):
-```bash
-# после проверок и фиксации исходников в JJ; workspace должен быть чистым
-cd app
-npm run build
-cd ..
-python3 tools/deploy-demo.py --revision <полный-SHA-родительского-коммита>
-```
-Скрипт сверяет загруженные файлы, сохраняет проверенный SHA-256 бэкап текущего сайта
-в `/var/www/gbview-backups/`, публикует assets до входных документов и заменяет файлы
-через `os.replace`. Старые хэшированные assets сохраняются для открытых вкладок;
-при ошибке файлового readback восстанавливается бэкап. `build-info.json` связывает
-коммит и контрольные суммы статики. После команды обязательны внешний HTTPS/readback
-и браузерный smoke. Apache не перезапускается.
-Vhost: `/etc/apache2/sites-available/gbview{,-le-ssl}.conf`. Сертификат — `certbot --apache -d gbview.danik2files.ru`
-(авто-продление). DNS A `gbview.danik2files.ru`→188.243.241.74 (reg.ru). НЕ на сервере 5.8.18.133 — там `:443` занят VPN.
 
 ### GitHub Pages
 
@@ -102,6 +85,25 @@ Workflow [`.github/workflows/pages.yml`](.github/workflows/pages.yml) собир
 `npm run typecheck`, `npm test` и `npm run build` в `app/`.
 Для включения откройте в репозитории **Settings → Pages → Build and deployment → Source: GitHub Actions**.
 Благодаря `base: './'` в Vite относительные пути работают на адресе `https://<owner>.github.io/<repo>/`.
+
+### Альтернативный деплой на свой сервер
+
+Для публикации `app/dist` по SSH (build локально, на сервер только статика):
+```bash
+# после проверок и фиксации исходников; workspace должен быть чистым
+cd app
+npm run build
+cd ..
+DEPLOY_SSH_HOST=user@your-server python3 tools/deploy-demo.py --revision <полный-SHA-родительского-коммита>
+```
+Скрипт сверяет загруженные файлы, сохраняет проверенный SHA-256 бэкап текущего сайта
+в `$DEPLOY_BACKUP_DIR` (по умолчанию `/var/www/gerber-viewer-backups`), публикует assets
+до входных документов и заменяет файлы через `os.replace`. Старые хэшированные assets
+сохраняются для открытых вкладок; при ошибке файлового readback восстанавливается бэкап.
+`build-info.json` связывает коммит и контрольные суммы статики.
+Опциональные переменные окружения: `DEPLOY_LIVE_DIR`, `DEPLOY_BACKUP_DIR`,
+`DEPLOY_REMOTE_STAGE_PREFIX`, `DEPLOY_OWNER`. После команды обязательны внешний
+HTTPS/readback и браузерный smoke.
 
 ## Архитектура (`app/src/`)
 

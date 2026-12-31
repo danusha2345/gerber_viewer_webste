@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
+import { translate, type Locale } from '../core/i18n';
 
 interface Props {
   topSvg: string;
@@ -14,6 +15,7 @@ interface Props {
   can3D?: boolean;
   /** текущий кадр (координаты viewBox) — чтобы GL-вьювер продолжил вид с того же места */
   onViewChange?: (v: { x: number; y: number; w: number; h: number }) => void;
+  locale: Locale;
 }
 
 interface View { x: number; y: number; w: number; h: number; }
@@ -30,7 +32,8 @@ const BG2D: Record<string, string> = {
 // На тяжёлых платах каждая смена viewBox = полная перерисовка SVG (сотни мс) → жест
 // ведём CSS-transform'ом обёртки (GPU-композитинг, плавно), а настоящий viewBox
 // коммитим с дебаунсом после остановки жеста — тогда снова резкий вектор.
-export function Viewer2D({ topSvg, bottomSvg, side, viewBox, onSide, onExport, exporting, on3D, onViewChange, can3D = true }: Props) {
+export function Viewer2D({ topSvg, bottomSvg, side, viewBox, onSide, onExport, exporting, on3D, onViewChange, can3D = true, locale }: Props) {
+  const t = (key: Parameters<typeof translate>[1]) => translate(locale, key);
   const stageRef = useRef<HTMLDivElement>(null);
   const boxRef = useRef<HTMLDivElement | null>(null); // обёртка SVG для transform-жеста
   const svgRef = useRef<SVGSVGElement | null>(null);
@@ -201,19 +204,19 @@ export function Viewer2D({ topSvg, bottomSvg, side, viewBox, onSide, onExport, e
     <>
       <div class="viewer-toolbar">
         <div class="seg">
-          <button class={side === 'top' ? 'on' : ''} onClick={() => onSide('top')}>Верх</button>
-          <button class={side === 'bottom' ? 'on' : ''} onClick={() => onSide('bottom')}>Низ</button>
+          <button class={side === 'top' ? 'on' : ''} onClick={() => onSide('top')}>{t('viewer.top')}</button>
+          <button class={side === 'bottom' ? 'on' : ''} onClick={() => onSide('bottom')}>{t('viewer.bottom')}</button>
         </div>
-        <button title="3D-просмотр" disabled={!can3D} onClick={on3D}>3D</button>
-        <button title="Уменьшить" onClick={() => zoomBy(1 / 1.4)}>−</button>
-        <button title="Увеличить" onClick={() => zoomBy(1.4)}>+</button>
-        <button title="Вписать" onClick={fit}>⤢</button>
-        <button title="Сохранить PNG" disabled={exporting} onClick={onExport}>{exporting ? 'PNG…' : 'PNG'}</button>
-        <div class="seg" title="Фон (виден сквозь отверстия)">
-          <button class={bg === 'graphite' ? 'on' : ''} onClick={() => setBg('graphite')}>Тёмный</button>
-          <button class={bg === 'white' ? 'on' : ''} onClick={() => setBg('white')}>Белый</button>
-          <button class={bg === 'gray' ? 'on' : ''} onClick={() => setBg('gray')}>Серый</button>
-          <button class={bg === 'black' ? 'on' : ''} onClick={() => setBg('black')}>Чёрный</button>
+        <button title={t('viewer.to3dTitle')} disabled={!can3D} onClick={on3D}>{t('viewer.to3d')}</button>
+        <button title={t('viewer.zoomOut')} onClick={() => zoomBy(1 / 1.4)}>−</button>
+        <button title={t('viewer.zoomIn')} onClick={() => zoomBy(1.4)}>+</button>
+        <button title={t('viewer.fit')} onClick={fit}>⤢</button>
+        <button title={t('viewer.exportPngTitle')} disabled={exporting} onClick={onExport}>{exporting ? t('viewer.exportingPng') : t('viewer.exportPng')}</button>
+        <div class="seg" title={t('viewer.bgTitle2d')}>
+          <button class={bg === 'graphite' ? 'on' : ''} onClick={() => setBg('graphite')}>{t('viewer.bgGraphite')}</button>
+          <button class={bg === 'white' ? 'on' : ''} onClick={() => setBg('white')}>{t('viewer.bgWhite')}</button>
+          <button class={bg === 'gray' ? 'on' : ''} onClick={() => setBg('gray')}>{t('viewer.bgGray')}</button>
+          <button class={bg === 'black' ? 'on' : ''} onClick={() => setBg('black')}>{t('viewer.bgBlack')}</button>
         </div>
       </div>
       <div

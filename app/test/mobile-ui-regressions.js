@@ -1,7 +1,7 @@
 // Мобильная раскладка через Playwright CLI run-code, не @playwright/test.
 // Из корня repo: playwright-cli open http://127.0.0.1:5178/?gvMobileLabel=local
 // playwright-cli snapshot; playwright-cli run-code --filename app/test/mobile-ui-regressions.js
-// Для deploy открыть https://gbview.danik2files.ru/?gvMobileLabel=public.
+// Для deploy открыть https://danusha2345.github.io/gerber_viewer_webste/?gvMobileLabel=public.
 // Использует видимую кнопку примера платы. Заявки/сообщения не отправляет.
 // gvMobileObserve=1 сохраняет воспроизведение старой версии без строгого gate.
 // gvMobileSizes=360x740,384x700,768x1024,740x360,1440x900; gvMobileOutput=.scratch.

@@ -3,9 +3,13 @@ import './core/boot-polyfills';
 import { PcbWorker } from './core/workerClient';
 import { postMetrics, postQuote, postReady, postReset } from './core/bridge';
 import { exportSvgToPng } from './core/exportPng';
+import {
+  getLocale, LOCALE_LABEL, LOCALES, setLocale as persistLocale,
+  translate, translateProgress, type Locale,
+} from './core/i18n';
 import type { MappingEntry } from './core/pcb.worker';
 import type { AnalyzeResult, LayerEntry } from './core/types';
-import { DropZone } from './components/DropZone';
+import { DonateBadge, DropZone } from './components/DropZone';
 import { MappingTable } from './components/MappingTable';
 import { LayerPanel } from './components/LayerPanel';
 import { MetricsPanel } from './components/MetricsPanel';
@@ -15,7 +19,41 @@ import { ViewerGL, type InitView2D } from './components/ViewerGL';
 type Phase = 'idle' | 'busy' | 'mapping' | 'viewing';
 const compactScreen = () => window.matchMedia('(max-width: 820px), (max-height: 500px)').matches;
 
+function LangSwitch({ locale, onChange }: { locale: Locale; onChange: (l: Locale) => void }) {
+  return (
+    <div class="lang-switch" role="group" aria-label={translate(locale, 'app.langAria')}>
+      {LOCALES.map((l) => (
+        <button
+          key={l}
+          type="button"
+          class={locale === l ? 'on' : ''}
+          aria-pressed={locale === l}
+          onClick={() => onChange(l)}
+        >
+          {LOCALE_LABEL[l]}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export function App() {
+  const [locale, setLocaleState] = useState<Locale>(() => getLocale());
+  const t = useCallback(
+    (key: Parameters<typeof translate>[1], vars?: Record<string, string | number>) => translate(locale, key, vars),
+    [locale],
+  );
+  const changeLocale = useCallback((next: Locale) => {
+    persistLocale(next);
+    setLocaleState(next);
+  }, []);
+  useEffect(() => {
+    try {
+      document.documentElement.lang = locale;
+      document.title = translate(locale, 'app.title');
+    } catch { /* ignore */ }
+  }, [locale]);
+
   const workerRef = useRef<PcbWorker | null>(null);
   const getWorker = () => (workerRef.current ??= new PcbWorker());
   const boardVersion = useRef(0);
@@ -192,7 +230,7 @@ export function App() {
       .catch((e) => {
         if (current()) {
           setProgress3d(''); setGlFailed(true); setViewMode('2d');
-          setError('Не удалось построить 3D. Просмотр 2D доступен. ' + (e instanceof Error ? e.message : String(e)));
+          setError(translate(getLocale(), 'app.build3dFailed', { error: e instanceof Error ? e.message : String(e) }));
         }
       });
     geometryQueue.current = job;
@@ -234,7 +272,7 @@ export function App() {
     console.warn('Gerber Viewer: 3D недоступно', message);
     setGlFailed(true);
     setViewMode('2d');
-    setError('3D-просмотр недоступен. Можно продолжить в 2D.');
+    setError(translate(getLocale(), 'app.glUnavailable'));
   }, []);
 
   // кадр SVG → стартовый кадр 2D-GL (мм от центра платы, y вверх): вид не прыгает при подмене.
@@ -279,30 +317,38 @@ export function App() {
 
   return (
     <div class="app">
+      {!hasContent && (
+        <div class="idle-topbar">
+          <LangSwitch locale={locale} onChange={changeLocale} />
+        </div>
+      )}
+
       {hasContent && (
         <div class="appbar">
-          <h1>Gerber Viewer</h1>
+          <h1>{t('app.title')}</h1>
           <div class="appbar-meta">
             <span class="badge file-badge" title={fileName}>{fileName}</span>
-            {ignored.length > 0 && <span class="badge ignored-badge">Пропущено: {ignored.length}</span>}
+            {ignored.length > 0 && <span class="badge ignored-badge">{t('app.skipped', { count: ignored.length })}</span>}
           </div>
           <div class="appbar-actions">
             {phase === 'viewing' && (
-              <button class={sidebarOpen ? 'on' : ''} title="Свернуть/развернуть панель — плата на всю ширину"
-                onClick={() => setSidebarOpen((o) => !o)}>{sidebarOpen ? '⮜ Панель' : 'Панель ⮞'}</button>
+              <button class={sidebarOpen ? 'on' : ''} title={t('app.panelTitle')}
+                onClick={() => setSidebarOpen((o) => !o)}>{sidebarOpen ? t('app.panelHide') : t('app.panelShow')}</button>
             )}
-            {phase === 'viewing' && <button onClick={() => setPhase('mapping')}>← Маппинг</button>}
-            <button onClick={reset}>Новый файл</button>
+            {phase === 'viewing' && <button onClick={() => setPhase('mapping')}>{t('app.backMapping')}</button>}
+            <button onClick={reset}>{t('app.newFile')}</button>
+            <DonateBadge locale={locale} />
+            <LangSwitch locale={locale} onChange={changeLocale} />
           </div>
         </div>
       )}
 
-      {error && <div class="err-banner" style="margin:10px 14px">Ошибка: {error}</div>}
+      {error && <div class="err-banner" style="margin:10px 14px">{t('app.errorPrefix', { error })}</div>}
 
-      {phase === 'idle' && <DropZone onFile={handleFile} />}
+      {phase === 'idle' && <DropZone onFile={handleFile} locale={locale} />}
 
       {phase === 'busy' && layers.length === 0 && (
-        <div class="center-wrap"><div class="overlay-msg" style="position:static;background:none"><div class="spinner" /><div>{progress}</div></div></div>
+        <div class="center-wrap"><div class="overlay-msg" style="position:static;background:none"><div class="spinner" /><div>{translateProgress(progress, locale)}</div></div></div>
       )}
 
       {hasContent && (
@@ -310,15 +356,15 @@ export function App() {
           <div class="sidebar">
             {phase === 'viewing' && result && (
               <>
-                <MetricsPanel metrics={result.metrics} warnings={result.warnings} onCalculate={onCalculate} canCalculate={canCalc} />
-                <LayerPanel layers={layers} onToggle={onToggleLayer} onAll={onAllLayers} />
+                <MetricsPanel metrics={result.metrics} warnings={result.warnings} onCalculate={onCalculate} canCalculate={canCalc} locale={locale} />
+                <LayerPanel layers={layers} onToggle={onToggleLayer} onAll={onAllLayers} locale={locale} />
               </>
             )}
             {(phase === 'mapping' || (phase === 'busy' && !result)) && (
-              <MappingTable layers={layers} onChange={setLayers} onApply={() => analyze(layers)} busy={phase === 'busy'} />
+              <MappingTable layers={layers} onChange={setLayers} onApply={() => analyze(layers)} busy={phase === 'busy'} locale={locale} />
             )}
             {phase === 'busy' && result && (
-              <div class="card"><div class="row"><div class="spinner" /><span>{progress}</span></div></div>
+              <div class="card"><div class="row"><div class="spinner" /><span>{translateProgress(progress, locale)}</span></div></div>
             )}
           </div>
 
@@ -328,17 +374,17 @@ export function App() {
                 // единый GL-вьювер: 3D всегда; 2D — как только геометрия готова (резкий зум без
                 // перерисовок). Пока геометрия считается, 2D работает через SVG-фолбэк ниже.
                 <ViewerGL geom={geom3d} progress={progress3d} enabled={roleEnabled} mode={geom3d ? viewMode : '3d'}
-                  side={side} initView2d={initView2d()} onMode={setViewMode} onSide={setSide} onExport={onExport} exporting={exporting} onError={onGlError} />
+                  side={side} initView2d={initView2d()} onMode={setViewMode} onSide={setSide} onExport={onExport} exporting={exporting} onError={onGlError} locale={locale} />
               ) : (
                 <Viewer2D topSvg={result.topSvg} bottomSvg={result.bottomSvg} side={side} viewBox={result.viewBox}
                   onSide={setSide} onExport={onExport} exporting={exporting} on3D={() => setViewMode('3d')} can3D={!glFailed}
-                  onViewChange={(v) => { svgViewRef.current = v; }} />
+                  onViewChange={(v) => { svgViewRef.current = v; }} locale={locale} />
               )
             ) : (
-              <div class="center-wrap"><div class="muted">{phase === 'mapping' ? 'Проверьте маппинг и нажмите «Применить»' : '…'}</div></div>
+              <div class="center-wrap"><div class="muted">{phase === 'mapping' ? t('app.mappingHint') : '…'}</div></div>
             )}
             {phase === 'busy' && layers.length > 0 && (
-              <div class="overlay-msg"><div class="spinner" /><div>{progress}</div></div>
+              <div class="overlay-msg"><div class="spinner" /><div>{translateProgress(progress, locale)}</div></div>
             )}
           </div>
         </div>

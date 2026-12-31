@@ -73,6 +73,16 @@ export class PcbWorker {
     return this.call<BoardGeom>({ cmd: 'build3d', ...params }, [], onProgress);
   }
 
+  /** ленивое чтение бинарного 3D-файла из архива (transferable ArrayBuffer, лимит 25 МБ) */
+  getExtraBytes(path: string): Promise<ArrayBuffer> {
+    return this.call<ArrayBuffer>({ cmd: 'getExtraBytes', path }, []);
+  }
+
+  /** ленивое чтение текстового CPL / Pick-and-Place файла из архива (лимит 10 МБ) */
+  getExtraText(path: string): Promise<string> {
+    return this.call<string>({ cmd: 'getExtraText', path }, []);
+  }
+
   dispose() {
     if (this.disposed) return;
     this.fail(new Error('Worker disposed'));

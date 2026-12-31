@@ -67,6 +67,24 @@ export interface AnalyzeResult {
   units: 'mm' | 'in';
 }
 
+export interface ExtraModelInfo {
+  path: string;
+  name: string;
+  ext: string;
+  size: number;
+}
+
+export interface ExtraCplInfo {
+  path: string;
+  name: string;
+  size: number;
+}
+
+export interface ArchiveExtras {
+  models: ExtraModelInfo[];
+  cpl: ExtraCplInfo[];
+}
+
 /** Извлечённые метрики платы для передачи в калькулятор */
 export interface BoardMetrics {
   /** длина (X), мм */

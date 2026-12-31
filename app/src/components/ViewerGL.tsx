@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { BoardGeom } from '../core/boardGeom';
 import { assembleBoard, type BuiltBoard } from '../core/buildBoard';
 import { translate, translateProgress, type Locale } from '../core/i18n';
+import type { ArchiveExtras } from '../core/types';
+import type { LoadedModel3D } from '../core/models3d';
 
 /** начальный кадр 2D (продолжение вида SVG-вьювера): смещение центра от центра платы
  *  в мм (y вверх) + высота кадра в мм */
@@ -23,7 +25,12 @@ interface Props {
   onExport: () => void;
   exporting?: boolean;
   onError?: (message: string) => void;
+  onReady?: () => void;
   locale: Locale;
+  extras?: ArchiveExtras | null;
+  boardCenter?: { cxMm: number; cyMm: number } | null;
+  onLoadExtraBytes?: (path: string) => Promise<ArrayBuffer>;
+  onLoadExtraText?: (path: string) => Promise<string>;
 }
 
 const BG: Record<string, number> = { graphite: 0x0e1726, white: 0xf2f4f8, gray: 0x808691, black: 0x000000 };
@@ -48,14 +55,26 @@ interface BoardPoint { bx: number; by: number; wx: number; wz: number; }
 // пан/зум меняют ТОЛЬКО матрицу камеры → 60 fps, идеальная резкость на любом масштабе,
 // ноль перерисовок геометрии (в отличие от SVG, где смена viewBox перерисовывала всё).
 // Кадры рисуются ПО ТРЕБОВАНИЮ (движение камеры/смена фона/слоёв) — без нагрузки в простое.
-export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMode, onSide, onExport, exporting, onError, locale }: Props) {
+interface ExtraOption { path: string; name: string; ext: string; kind: 'model' | 'cpl'; size: number; }
+type ScalePreset = 'auto' | '1' | '2.54' | '1000';
+
+export function ViewerGL({
+  geom, progress, enabled, mode, side, initView2d, onMode, onSide, onExport, exporting, onError, onReady, locale,
+  extras, boardCenter, onLoadExtraBytes, onLoadExtraText,
+}: Props) {
   const t = (key: Parameters<typeof translate>[1], vars?: Record<string, string | number>) =>
     translate(locale, key, vars);
   const mountRef = useRef<HTMLDivElement>(null);
   const apiRef = useRef<GlApi | null>(null);
   const builtRef = useRef<BuiltBoard | null>(null);
+  const threeRef = useRef<typeof import('three') | null>(null);
+  const modelsRootRef = useRef<import('three').Group | null>(null);
+  const loadedModelRef = useRef<LoadedModel3D | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const geomRef = useRef(geom);
   geomRef.current = geom;
+  const boardCenterRef = useRef(boardCenter);
+  boardCenterRef.current = boardCenter;
   const hasGeometry = geom !== null;
   const enabledRef = useRef(enabled);
   enabledRef.current = enabled;
@@ -67,10 +86,15 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
   onModeRef.current = onMode;
   const onSideRef = useRef(onSide);
   onSideRef.current = onSide;
+  const onReadyRef = useRef(onReady);
+  onReadyRef.current = onReady;
+  const readyFiredRef = useRef(false);
   const coordHudRef = useRef<HTMLDivElement>(null);
   const measureHudRef = useRef<HTMLDivElement>(null);
+  const partHudRef = useRef<HTMLDivElement>(null);
   const measureStateRef = useRef<{ a: BoardPoint | null; b: BoardPoint | null; hover: BoardPoint | null }>({ a: null, b: null, hover: null });
   const initViewRef = useRef(initView2d); // только для ПЕРВОГО входа в 2D (продолжение SVG-вида)
+  if (mode === '2d' && !readyFiredRef.current) initViewRef.current = initView2d;
   // сохранённые виды per-режим (переключение 2D↔3D не теряет камеру)
   const cam3d = useRef<{ pos: [number, number, number]; tgt: [number, number, number]; zoom: number } | null>(null);
   const cam2d = useRef<{ tgt: [number, number, number]; zoom: number } | null>(null);
@@ -88,6 +112,230 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
   const [measure, setMeasure] = useState(false);
   const measureRef = useRef(measure);
   measureRef.current = measure;
+
+  // === 3D модели деталей и Pick-and-Place (CPL) ===
+  const extraItems = useMemo<ExtraOption[]>(() => {
+    const out: ExtraOption[] = [];
+    for (const m of extras?.models ?? []) out.push({ path: m.path, name: m.name, ext: m.ext, kind: 'model', size: m.size });
+    for (const c of extras?.cpl ?? []) {
+      const dot = c.name.lastIndexOf('.');
+      const ext = dot >= 0 ? c.name.slice(dot + 1).toLowerCase() : 'pos';
+      out.push({ path: c.path, name: c.name, ext, kind: 'cpl', size: c.size });
+    }
+    return out;
+  }, [extras]);
+  const [modelsOpen, setModelsOpen] = useState(false);
+  const [modelLoading, setModelLoading] = useState(false);
+  const [modelProgress, setModelProgress] = useState('');
+  const [modelError, setModelError] = useState<string | null>(null);
+  const [selectedExtraPath, setSelectedExtraPath] = useState('');
+  const [loadedMeta, setLoadedMeta] = useState<{ name: string; kind: 'mesh' | 'step' | 'cpl'; count?: number; autoScale: number } | null>(null);
+  const [modelVisible, setModelVisible] = useState(true);
+  const [modelOpacity, setModelOpacity] = useState(1);
+  const [modelScale, setModelScale] = useState<ScalePreset>('auto');
+  const [modelRotX, setModelRotX] = useState(0);
+  const [modelRotZ, setModelRotZ] = useState(0);
+  const [modelFlipY, setModelFlipY] = useState(false);
+  const autoTriedRef = useRef(false);
+  const modelReqIdRef = useRef(0);
+
+  const applyModelProps = (
+    loaded: LoadedModel3D | null,
+    vis: boolean,
+    opacity: number,
+    scalePreset: ScalePreset,
+    rotX: number,
+    rotZ: number,
+  ) => {
+    const root = modelsRootRef.current;
+    if (root) root.visible = vis;
+    if (!loaded) return;
+    if (loaded.kind !== 'cpl') {
+      const s = scalePreset === 'auto' ? loaded.autoScale : Number(scalePreset);
+      loaded.group.scale.setScalar(Number.isFinite(s) && s > 0 ? s : 1);
+      loaded.group.rotation.set((rotX * Math.PI) / 180, 0, (rotZ * Math.PI) / 180);
+    } else {
+      loaded.group.scale.setScalar(1);
+      loaded.group.rotation.set(0, 0, 0);
+    }
+    const isTranslucent = opacity < 0.999;
+    loaded.group.traverse((o) => {
+      const mesh = o as import('three').Mesh;
+      if (!mesh.isMesh || !mesh.material) return;
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const m of mats) {
+        const orig = (m.userData.__origOp ??= { transparent: m.transparent, opacity: m.opacity, depthWrite: m.depthWrite }) as {
+          transparent: boolean; opacity: number; depthWrite: boolean;
+        };
+        const nextOpacity = orig.opacity * opacity;
+        m.transparent = orig.transparent || isTranslucent;
+        m.opacity = nextOpacity;
+        m.depthWrite = isTranslucent ? false : orig.depthWrite;
+        m.needsUpdate = true;
+      }
+    });
+    apiRef.current?.invalidate();
+  };
+
+  const disposeLoadedModel = () => {
+    const prev = loadedModelRef.current;
+    loadedModelRef.current = null;
+    if (prev) {
+      modelsRootRef.current?.remove(prev.group);
+      prev.dispose();
+    }
+    if (partHudRef.current) {
+      partHudRef.current.style.display = 'none';
+      partHudRef.current.textContent = '';
+    }
+    apiRef.current?.invalidate();
+  };
+
+  const getBoardInfo = () => {
+    const g = geomRef.current;
+    const c = boardCenterRef.current;
+    return {
+      cxMm: c?.cxMm ?? 0,
+      cyMm: c?.cyMm ?? 0,
+      mmW: g?.mmW ?? 100,
+      mmH: g?.mmH ?? 80,
+      thickness: g?.thickness ?? 1.6,
+    };
+  };
+
+  const mountLoadedModel = (loaded: LoadedModel3D, name: string) => {
+    disposeLoadedModel();
+    loadedModelRef.current = loaded;
+    modelsRootRef.current?.add(loaded.group);
+    setLoadedMeta({ name, kind: loaded.kind, count: loaded.count, autoScale: loaded.autoScale });
+    setModelVisible(true);
+    setModelOpacity(1);
+    setModelScale('auto');
+    setModelRotX(0);
+    setModelRotZ(0);
+    setModelFlipY(false);
+    applyModelProps(loaded, true, 1, 'auto', 0, 0);
+  };
+
+  const loadModelFromInput = async (input: { name: string; ext: string; bytes?: ArrayBuffer; text?: string }) => {
+    const THREE = threeRef.current;
+    if (!THREE || !modelsRootRef.current) return;
+    const reqId = ++modelReqIdRef.current;
+    setModelLoading(true);
+    setModelError(null);
+    setModelProgress(translate(localeRef.current, input.ext === 'step' || input.ext === 'stp' ? 'models.loadingStep' : 'models.loading'));
+    try {
+      const { loadModel3D } = await import('../core/models3d');
+      const loaded = await loadModel3D(THREE, input, getBoardInfo(), (msg) => {
+        if (reqId !== modelReqIdRef.current) return;
+        setModelProgress(translate(localeRef.current, msg === 'loading-wasm' || msg === 'tessellating' ? 'models.loadingStep' : 'models.loading'));
+      });
+      if (reqId !== modelReqIdRef.current) { loaded.dispose(); return; }
+      mountLoadedModel(loaded, input.name);
+      setModelProgress('');
+    } catch (e) {
+      if (reqId !== modelReqIdRef.current) return;
+      setModelError(e instanceof Error ? e.message : String(e));
+      setModelProgress('');
+    } finally {
+      if (reqId === modelReqIdRef.current) setModelLoading(false);
+    }
+  };
+
+  const loadExtra = async (opt: ExtraOption) => {
+    setSelectedExtraPath(opt.path);
+    setModelError(null);
+    setModelLoading(true);
+    setModelProgress(translate(localeRef.current, 'models.loading'));
+    const reqId = ++modelReqIdRef.current;
+    try {
+      if (opt.kind === 'cpl') {
+        if (!onLoadExtraText) return;
+        const text = await onLoadExtraText(opt.path);
+        if (reqId !== modelReqIdRef.current) return;
+        await loadModelFromInput({ name: opt.name, ext: opt.ext, text });
+      } else {
+        if (!onLoadExtraBytes) return;
+        const bytes = await onLoadExtraBytes(opt.path);
+        if (reqId !== modelReqIdRef.current) return;
+        await loadModelFromInput({ name: opt.name, ext: opt.ext, bytes });
+      }
+    } catch (e) {
+      if (reqId !== modelReqIdRef.current) return;
+      setModelError(e instanceof Error ? e.message : String(e));
+      setModelLoading(false);
+      setModelProgress('');
+    }
+  };
+
+  const onPickLocalModel = async (file: File | undefined) => {
+    if (!file) return;
+    const dot = file.name.lastIndexOf('.');
+    const ext = dot >= 0 ? file.name.slice(dot + 1).toLowerCase() : '';
+    setSelectedExtraPath('');
+    if (ext === 'pos' || ext === 'csv' || ext === 'txt') {
+      const text = await file.text();
+      await loadModelFromInput({ name: file.name, ext, text });
+    } else {
+      const bytes = await file.arrayBuffer();
+      await loadModelFromInput({ name: file.name, ext, bytes });
+    }
+  };
+
+  const clearModel = () => {
+    modelReqIdRef.current++;
+    setModelLoading(false);
+    setModelProgress('');
+    setModelError(null);
+    setLoadedMeta(null);
+    setSelectedExtraPath('');
+    disposeLoadedModel();
+  };
+
+  const toggleFlipY = async () => {
+    const next = !modelFlipY;
+    setModelFlipY(next);
+    const loaded = loadedModelRef.current;
+    const THREE = threeRef.current;
+    if (!loaded || loaded.kind !== 'cpl' || !loaded.cplItems || !THREE || !modelsRootRef.current) return;
+    const { buildCplGroup } = await import('../core/cpl');
+    if (loadedModelRef.current !== loaded) return;
+    modelsRootRef.current.remove(loaded.group);
+    loaded.dispose();
+    const rebuilt = buildCplGroup(THREE, loaded.cplItems, getBoardInfo(), { flipY: next });
+    const updated: LoadedModel3D = {
+      ...loaded,
+      group: rebuilt.group,
+      dispose: rebuilt.dispose,
+      pickInfo: rebuilt.pickInfo,
+      count: rebuilt.count,
+    };
+    loadedModelRef.current = updated;
+    modelsRootRef.current.add(updated.group);
+    applyModelProps(updated, modelVisible, modelOpacity, modelScale, modelRotX, modelRotZ);
+  };
+
+  useEffect(() => {
+    applyModelProps(loadedModelRef.current, modelVisible, modelOpacity, modelScale, modelRotX, modelRotZ);
+  }, [modelVisible, modelOpacity, modelScale, modelRotX, modelRotZ]);
+
+  useEffect(() => {
+    if (mode !== '3d' && partHudRef.current) {
+      partHudRef.current.style.display = 'none';
+      partHudRef.current.textContent = '';
+    }
+  }, [mode]);
+
+  const toggleModelsPanel = () => {
+    setModelsOpen((prev) => {
+      const next = !prev;
+      if (next && !autoTriedRef.current && !loadedModelRef.current && extraItems.length > 0 && !modelLoading) {
+        autoTriedRef.current = true;
+        void loadExtra(extraItems[0]);
+      }
+      return next;
+    });
+  };
 
   useEffect(() => { apiRef.current?.setBg(BG[bg]); }, [bg]);
   useEffect(() => { if (mode === '3d') apiRef.current?.setProj(proj); }, [proj]);
@@ -112,6 +360,7 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
         const THREE = await import('three');
         const { OrbitControls } = await import('three/addons/controls/OrbitControls.js');
         if (cancelled) return;
+        threeRef.current = THREE;
         const initialGeom = geomRef.current;
         if (!initialGeom) return;
 
@@ -131,6 +380,11 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
         const scene = new THREE.Scene();
         scene.background = new THREE.Color(BG[bgRef.current]);
         scene.add(built.group);
+        // Отдельный контейнер для 3D-моделей/CPL (сосед built.group): пересборка сверловки не сбрасывает модели.
+        const modelsRoot = new THREE.Group();
+        modelsRoot.rotation.x = -Math.PI / 2;
+        scene.add(modelsRoot);
+        modelsRootRef.current = modelsRoot;
         // свет «от глаз» (headlight): следует за камерой → одинаковое освещение при вращении,
         // без «бегающего» блеска. Плюс яркий ambient, чтобы плата не была тёмной.
         scene.add(new THREE.AmbientLight(0xffffff, 1.7));
@@ -457,9 +711,38 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
           if (e.button !== 0) { downInfo = null; return; }
           downInfo = { x: e.clientX, y: e.clientY, id: e.pointerId };
         };
+        let lastPickTime = 0;
+        const pickRaycaster = new THREE.Raycaster();
+        const pickNdc = new THREE.Vector2();
         const onPointerMove = (e: PointerEvent) => {
           const hud = coordHudRef.current;
-          if (curMode !== '2d') { if (hud) hud.style.opacity = '0'; return; }
+          if (curMode !== '2d') {
+            if (hud) hud.style.opacity = '0';
+            const partHud = partHudRef.current;
+            const loaded = loadedModelRef.current;
+            if (partHud && loaded?.pickInfo && modelsRoot.visible) {
+              const now = performance.now();
+              if (now - lastPickTime < 32) return;
+              lastPickTime = now;
+              const r = renderer.domElement.getBoundingClientRect();
+              if (!r.width || !r.height) return;
+              pickNdc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+              pickRaycaster.setFromCamera(pickNdc, cam);
+              const hits = pickRaycaster.intersectObject(loaded.group, true);
+              const first = hits.find((h) => h.instanceId != null);
+              const info = first && first.instanceId != null ? loaded.pickInfo(first.object, first.instanceId) : null;
+              if (info) {
+                partHud.textContent = `${info.ref} · ${info.val} · ${info.pkg} (${info.side})`;
+                partHud.style.display = 'block';
+              } else {
+                partHud.style.display = 'none';
+              }
+            } else if (partHud) {
+              partHud.style.display = 'none';
+            }
+            return;
+          }
+          if (partHudRef.current) partHudRef.current.style.display = 'none';
           const pt = unprojectToBoard(e.clientX, e.clientY);
           if (!pt) return;
           if (hud) {
@@ -486,6 +769,7 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
         };
         const onPointerLeave = () => {
           if (coordHudRef.current) coordHudRef.current.style.opacity = '0';
+          if (partHudRef.current) partHudRef.current.style.display = 'none';
           const st = measureStateRef.current;
           if (measureRef.current && st.a && !st.b && st.hover) { st.hover = null; syncMeasure(); }
         };
@@ -500,7 +784,7 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
           else if (k === '2') { onModeRef.current('2d'); }
           else if (k === '3') { onModeRef.current('3d'); }
           else if (k === 'm' && curMode === '2d') { setMeasure((v) => !v); }
-          else if (k === 'x' && curMode === '3d') { setXray((v) => !v); }
+          else if (k === 'x') { setXray((v) => !v); }
           else if (e.key === 'Escape' && measureRef.current) { setMeasure(false); }
         };
         renderer.domElement.addEventListener('pointerdown', onPointerDown);
@@ -519,6 +803,10 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
           head.position.copy(cam.position); // свет всегда со стороны камеры
           headTarget.position.copy(controls.target); headTarget.updateMatrixWorld();
           renderer.render(scene, cam);
+          if (!readyFiredRef.current) {
+            readyFiredRef.current = true;
+            onReadyRef.current?.();
+          }
         };
         const onResize = () => {
           if (!mount.clientWidth || !mount.clientHeight) return; // скрытый контейнер → aspect NaN
@@ -546,6 +834,9 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
           controls.removeEventListener('change', invalidate);
           controls.dispose();
           lineGeo.dispose(); lineMat.dispose(); dotGeo.dispose(); dotMat.dispose();
+          disposeLoadedModel();
+          modelsRootRef.current = null;
+          threeRef.current = null;
           built.dispose(); builtRef.current = null;
           renderer.dispose(); renderer.domElement.remove(); apiRef.current = null;
         };
@@ -565,13 +856,17 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
 
   const overlay = progress
     ? translateProgress(progress, locale)
-    : !geom
-      ? t('viewer.building3dGeom')
-      : status === 'building'
-        ? t('viewer.building3d')
-        : status === 'error'
-          ? t('viewer.error3d', { error: statusMsg })
-          : '';
+    : mode === '3d'
+      ? (!geom
+          ? t('viewer.building3dGeom')
+          : status === 'building'
+            ? t('viewer.building3d')
+            : status === 'error'
+              ? t('viewer.error3d', { error: statusMsg })
+              : '')
+      : status === 'error'
+        ? t('viewer.error3d', { error: statusMsg })
+        : '';
   return (
     <>
       <div class="viewer-toolbar" title={t('viewer.shortcutsTitle')}>
@@ -595,9 +890,12 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
               <button class={proj === 'persp' ? 'on' : ''} onClick={() => setProj('persp')}>{t('viewer.persp')}</button>
               <button class={proj === 'ortho' ? 'on' : ''} onClick={() => setProj('ortho')}>{t('viewer.ortho')}</button>
             </div>
-            <button class={xray ? 'on' : ''} title={t('viewer.xrayTitle')} aria-pressed={xray} onClick={() => setXray((v) => !v)}>{t('viewer.xray')}</button>
+            <button class={modelsOpen ? 'on' : ''} title={t('models.btnTitle')} aria-pressed={modelsOpen} onClick={toggleModelsPanel}>
+              {t('models.btn')}{extraItems.length > 0 ? ` (${extraItems.length})` : ''}
+            </button>
           </>
         )}
+        <button class={xray ? 'on' : ''} title={t('viewer.xrayTitle')} aria-pressed={xray} onClick={() => setXray((v) => !v)}>{t('viewer.xray')}</button>
         <div class="seg" title={t('viewer.bgTitle')}>
           <button class={bg === 'graphite' ? 'on' : ''} onClick={() => setBg('graphite')}>{t('viewer.bgGraphite')}</button>
           <button class={bg === 'white' ? 'on' : ''} onClick={() => setBg('white')}>{t('viewer.bgWhite')}</button>
@@ -605,10 +903,91 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
           <button class={bg === 'black' ? 'on' : ''} onClick={() => setBg('black')}>{t('viewer.bgBlack')}</button>
         </div>
       </div>
+      {mode === '3d' && modelsOpen && (
+        <div class="models-popover">
+          <div class="models-head">
+            <span>{t('models.btn')}</span>
+            <button type="button" class="small" style="padding:2px 6px" onClick={() => setModelsOpen(false)}>×</button>
+          </div>
+          <div class="models-row">
+            {extraItems.length > 0 && (
+              <select value={selectedExtraPath} disabled={modelLoading}
+                onChange={(e) => {
+                  const p = (e.target as HTMLSelectElement).value;
+                  const opt = extraItems.find((it) => it.path === p);
+                  if (opt) void loadExtra(opt);
+                }}>
+                <option value="">{loadedMeta && !selectedExtraPath ? loadedMeta.name : '—'}</option>
+                {extraItems.map((it) => (
+                  <option key={it.path} value={it.path}>{it.name}</option>
+                ))}
+              </select>
+            )}
+            <button type="button" class="small" title={t('models.addFileTitle')} disabled={modelLoading}
+              onClick={() => fileInputRef.current?.click()}>{t('models.addFile')}</button>
+            <input ref={fileInputRef} type="file" accept=".glb,.gltf,.wrl,.stl,.obj,.step,.stp,.pos,.csv"
+              style="display:none" onChange={(e) => {
+                const inp = e.target as HTMLInputElement;
+                void onPickLocalModel(inp.files?.[0]);
+                inp.value = '';
+              }} />
+          </div>
+          {!loadedMeta && !modelLoading && !modelError && extraItems.length === 0 && (
+            <div class="models-status">{t('models.none')}</div>
+          )}
+          {modelLoading && (
+            <div class="models-status"><div class="spinner" style="width:14px;height:14px;border-width:2px" /><span>{modelProgress || t('models.loading')}</span></div>
+          )}
+          {modelError && <div class="models-error">{t('models.error', { error: modelError })}</div>}
+          {loadedMeta && (
+            <>
+              <div class="models-row" style="justify-content:space-between">
+                <label class="row" style="gap:5px;cursor:pointer">
+                  <input type="checkbox" checked={modelVisible} onChange={(e) => setModelVisible((e.target as HTMLInputElement).checked)} />
+                  <span>{t('models.visible')}</span>
+                </label>
+                {loadedMeta.count != null && <span class="muted">{t('models.count', { count: loadedMeta.count })}</span>}
+                <button type="button" class="small" style="padding:2px 6px" onClick={clearModel}>{t('models.clear')}</button>
+              </div>
+              <div class="models-row">
+                <span class="muted">{t('models.opacity')}</span>
+                <input type="range" min="0.15" max="1" step="0.05" value={modelOpacity}
+                  onInput={(e) => setModelOpacity(Number((e.target as HTMLInputElement).value))} />
+                <span style="min-width:30px;text-align:right">{Math.round(modelOpacity * 100)}%</span>
+              </div>
+              {loadedMeta.kind !== 'cpl' ? (
+                <>
+                  <div class="models-row">
+                    <span class="muted">{t('models.scale')}</span>
+                    <div class="models-btns">
+                      {(['auto', '1', '2.54', '1000'] as ScalePreset[]).map((p) => (
+                        <button key={p} type="button" class={modelScale === p ? 'on' : ''} onClick={() => setModelScale(p)}>
+                          {p === 'auto' ? t('models.scaleAuto') : p === '1' ? '1×' : `×${p}`}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div class="models-btns">
+                    <button type="button" onClick={() => setModelRotX((v) => (v + 90) % 360)}>{t('models.rotX')}</button>
+                    <button type="button" onClick={() => setModelRotZ((v) => (v + 90) % 360)}>{t('models.rotZ')}</button>
+                    <button type="button" onClick={() => { setModelScale('auto'); setModelRotX(0); setModelRotZ(0); setModelOpacity(1); }}>{t('models.reset')}</button>
+                  </div>
+                </>
+              ) : (
+                <div class="models-btns">
+                  <button type="button" class={modelFlipY ? 'on' : ''} onClick={() => { void toggleFlipY(); }}>{t('models.flipY')}</button>
+                  <button type="button" onClick={() => { setModelOpacity(1); if (modelFlipY) void toggleFlipY(); }}>{t('models.reset')}</button>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      )}
       <div ref={mountRef} class={`viewer-gl-stage${mode === '2d' && measure ? ' measuring' : ''}`} />
       <div class="viewer-hud">
         <div ref={coordHudRef} class="hud-chip" style="opacity:0" />
         <div ref={measureHudRef} class="hud-chip hud-measure" style="display:none" />
+        <div ref={partHudRef} class="hud-chip hud-part" style="display:none" />
       </div>
       {overlay && <div class="overlay-msg viewer-loading"><div class="spinner" /><div>{overlay}</div></div>}
     </>

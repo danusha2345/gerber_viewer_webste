@@ -8,7 +8,7 @@ import {
   translate, translateProgress, type Locale,
 } from './core/i18n';
 import type { MappingEntry } from './core/pcb.worker';
-import type { AnalyzeResult, LayerEntry } from './core/types';
+import type { AnalyzeResult, ArchiveExtras, LayerEntry } from './core/types';
 import { DonateBadge, DropZone } from './components/DropZone';
 import { MappingTable } from './components/MappingTable';
 import { LayerPanel } from './components/LayerPanel';
@@ -71,6 +71,8 @@ export function App() {
   const [viewMode, setViewMode] = useState<'2d' | '3d'>('2d');
   const [sidebarOpen, setSidebarOpen] = useState(() => !compactScreen());
   const [geom3d, setGeom3d] = useState<import('./core/boardGeom').BoardGeom | null>(null);
+  const [extras, setExtras] = useState<ArchiveExtras | null>(null);
+  const [glReady, setGlReady] = useState(false);
   const geometryQueue = useRef<Promise<void>>(Promise.resolve());
   const builtSelection = useRef<{ version: number; drills: string } | null>(null);
   const [glFailed, setGlFailed] = useState(false);
@@ -112,7 +114,9 @@ export function App() {
     svgDirtyRef.current = false;
     setLayers([]);
     setIgnored([]);
+    setExtras(null);
     setGeom3d(null);
+    setGlReady(false);
     builtSelection.current = null;
     setGlFailed(false);
     setExporting(false);
@@ -139,6 +143,7 @@ export function App() {
       }));
       setLayers(ls);
       setIgnored(res.ignored);
+      setExtras(res.extras ?? null);
       setPhase('mapping');
     } catch (e) {
       if (version !== boardVersion.current) return;
@@ -236,7 +241,7 @@ export function App() {
     let alive = true;
     const current = () => alive && version === boardVersion.current;
     const selection = mapping(layersRef.current);
-    if (built?.version !== version) setGeom3d(null);
+    if (built?.version !== version) { setGeom3d(null); setGlReady(false); }
     setProgress3d(built?.version === version ? 'Обновление отверстий…' : 'Построение 3D-геометрии…');
     const job = geometryQueue.current.then(async () => {
       if (!current()) return;
@@ -293,9 +298,24 @@ export function App() {
   const onGlError = useCallback((message: string) => {
     console.warn('Gerber Viewer: 3D недоступно', message);
     setGlFailed(true);
+    setGlReady(false);
     setViewMode('2d');
     setError(translate(getLocale(), 'app.glUnavailable'));
   }, []);
+
+  const onGlReady = useCallback(() => {
+    setGlReady(true);
+  }, []);
+
+  const loadExtraBytes = useCallback((path: string) => getWorker().getExtraBytes(path), []);
+  const loadExtraText = useCallback((path: string) => getWorker().getExtraText(path), []);
+
+  const boardCenter = useMemo(() => {
+    const vb = result?.viewBox;
+    if (!vb) return null;
+    const k = (result?.units === 'in' ? 25.4 : 1) / 1000;
+    return { cxMm: (vb[0] + vb[2] / 2) * k, cyMm: (vb[1] + vb[3] / 2) * k };
+  }, [result?.viewBox, result?.units]);
 
   // кадр SVG → стартовый кадр 2D-GL (мм от центра платы, y вверх): вид не прыгает при подмене.
   // SVG отображает контент зеркально по y (g transform scale(1,-1)) → анти-флип через 2*y0+h.
@@ -322,7 +342,9 @@ export function App() {
     svgViewRef.current = null;
     svgDirtyRef.current = false;
     setLayers([]);
+    setExtras(null);
     setGeom3d(null);
+    setGlReady(false);
     builtSelection.current = null;
     setGlFailed(false);
     setExporting(false);
@@ -337,6 +359,9 @@ export function App() {
 
   const canCalc = !!result && result.metrics.length != null;
   const hasContent = phase !== 'idle' && layers.length > 0;
+  const glMounted = !glFailed && (viewMode === '3d' || geom3d !== null);
+  const showSvg = !glMounted || (viewMode === '2d' && !glReady);
+  const glHidden = viewMode === '2d' && !glReady;
 
   return (
     <div class="app">
@@ -348,7 +373,7 @@ export function App() {
 
       {hasContent && (
         <div class="appbar">
-          <h1>{t('app.title')}</h1>
+          <h1><img src="./favicon.svg" class="brand-ico" alt="" />{t('app.title')}</h1>
           <div class="appbar-meta">
             <span class="badge file-badge" title={fileName}>{fileName}</span>
             {ignored.length > 0 && <span class="badge ignored-badge" title={ignored.join('\n')}>{t('app.skipped', { count: ignored.length })}</span>}
@@ -393,16 +418,23 @@ export function App() {
 
           <div class="viewport">
             {result ? (
-              !glFailed && (viewMode === '3d' || geom3d) ? (
-                // единый GL-вьювер: 3D всегда; 2D — как только геометрия готова (резкий зум без
-                // перерисовок). Пока геометрия считается, 2D работает через SVG-фолбэк ниже.
-                <ViewerGL geom={geom3d} progress={progress3d} enabled={roleEnabled} mode={geom3d ? viewMode : '3d'}
-                  side={side} initView2d={initView2d()} onMode={setViewMode} onSide={setSide} onExport={onExport} exporting={exporting} onError={onGlError} locale={locale} />
-              ) : (
-                <Viewer2D topSvg={result.topSvg} bottomSvg={result.bottomSvg} side={side} viewBox={result.viewBox}
-                  onSide={setSide} onExport={onExport} exporting={exporting} on3D={() => setViewMode('3d')} can3D={!glFailed}
-                  onViewChange={(v) => { svgViewRef.current = v; }} locale={locale} />
-              )
+              <>
+                {showSvg && (
+                  <Viewer2D topSvg={result.topSvg} bottomSvg={result.bottomSvg} side={side} viewBox={result.viewBox}
+                    onSide={setSide} onExport={onExport} exporting={exporting} on3D={() => setViewMode('3d')} can3D={!glFailed}
+                    onViewChange={(v) => { svgViewRef.current = v; }} locale={locale} />
+                )}
+                {glMounted && (
+                  <div class={`gl-host${glHidden ? ' gl-warming' : ''}`}>
+                    {/* единый GL-вьювер: в 2D греется скрыто до первого кадра, затем бесшовно
+                        подменяет SVG без пустого экрана и без вспышки «Построение 3D…». */}
+                    <ViewerGL geom={geom3d} progress={progress3d} enabled={roleEnabled} mode={geom3d ? viewMode : '3d'}
+                      side={side} initView2d={initView2d()} onMode={setViewMode} onSide={setSide} onExport={onExport}
+                      exporting={exporting} onError={onGlError} onReady={onGlReady} locale={locale}
+                      extras={extras} boardCenter={boardCenter} onLoadExtraBytes={loadExtraBytes} onLoadExtraText={loadExtraText} />
+                  </div>
+                )}
+              </>
             ) : (
               <div class="center-wrap"><div class="muted">{phase === 'mapping' ? t('app.mappingHint') : '…'}</div></div>
             )}

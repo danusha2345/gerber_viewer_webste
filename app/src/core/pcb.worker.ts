@@ -12,7 +12,7 @@ import { indexGeometry } from './indexGeometry';
 import { drillForMapping, routesForMapping } from './drillSelection';
 import type { GeomTaskParams } from './geomTask.worker';
 import type { MappingEntry, UnzipLayer } from './analysis';
-import type { AnalyzeResult, Detection, LayerSide, LayerType } from './types';
+import type { AnalyzeResult, ArchiveExtras, Detection, ExtraCplInfo, ExtraModelInfo, LayerSide, LayerType } from './types';
 
 export type { MappingEntry, UnzipLayer } from './analysis';
 
@@ -20,6 +20,7 @@ export type { MappingEntry, UnzipLayer } from './analysis';
 export interface UnzipResult {
   layers: UnzipLayer[];
   ignored: string[]; // файлы, не являющиеся gerber/drill (README/BOM и пр.)
+  extras: ArchiveExtras; // опциональные 3D-модели и Pick-and-Place (CPL) файлы из архива
 }
 export interface Build3DParams {
   mapping: MappingEntry[];
@@ -29,51 +30,124 @@ export interface Build3DParams {
 type Req =
   | { id: number; cmd: 'unzip'; buffer: ArrayBuffer }
   | { id: number; cmd: 'analyze'; mapping: MappingEntry[] }
-  | ({ id: number; cmd: 'build3d' } & Build3DParams);
+  | ({ id: number; cmd: 'build3d' } & Build3DParams)
+  | { id: number; cmd: 'getExtraBytes'; path: string }
+  | { id: number; cmd: 'getExtraText'; path: string };
 type Res =
-  | { id: number; ok: true; result: UnzipResult | AnalyzeResult | BoardGeom }
+  | { id: number; ok: true; result: UnzipResult | AnalyzeResult | BoardGeom | ArrayBuffer | string }
   | { id: number; ok: false; error: string }
   | { id: number; progress: string };
 
 // --- состояние воркера: распакованные тексты файлов ---
 let FILES: Record<string, string> = {};
 let DET: Record<string, Detection> = {};
+const EXTRA_ENTRIES = new Map<string, JSZip.JSZipObject>();
 
 const post = (m: Res, transfer?: Transferable[]) =>
   (self as unknown as Worker).postMessage(m, transfer ?? []);
 
-const BINARY_EXT_RE = /\.(png|jpe?g|gif|bmp|webp|ico|pdf|zip|7z|tar|gz|step|stp|stl|obj|xlsx?|docx?|bin|exe|dll|so)$/i;
+const BINARY_EXT_RE = /\.(png|jpe?g|gif|bmp|webp|ico|pdf|zip|7z|tar|gz|step|stp|stl|obj|glb|gltf|wrl|mtl|bin|xlsx?|docx?|exe|dll|so)$/i;
+const MODEL_EXT_RE = /\.(glb|gltf|wrl|stl|obj|step|stp)$/i;
+const MODEL_AUX_EXT_RE = /\.(mtl|bin|png|jpe?g|webp)$/i;
+const CPL_NAME_RE = /(?:pos|cpl|pick|pnp|centroid|placement)/i;
+const CPL_EXT_RE = /\.(pos|csv|txt)$/i;
 const MAX_ENTRY_BYTES = 50 * 1024 * 1024; // защита от OOM при распаковке гигантских бинарных вложений
+const MAX_EXTRA_BYTES = 25 * 1024 * 1024;
+const MAX_EXTRA_TEXT_BYTES = 10 * 1024 * 1024;
+
+function looksLikeCplHeader(head: string): boolean {
+  const hasRef = /\b(?:ref|refdes|designator)\b/i.test(head);
+  const hasX = /\b(?:posx|pos[_\s-]?x|mid[_\s-]?x|center[_\s-]?x)\b/i.test(head);
+  const hasY = /\b(?:posy|pos[_\s-]?y|mid[_\s-]?y|center[_\s-]?y)\b/i.test(head);
+  return hasRef && hasX && hasY;
+}
 
 async function doUnzip(buffer: ArrayBuffer, id: number): Promise<UnzipResult> {
   FILES = {};
   DET = {};
+  EXTRA_ENTRIES.clear();
   const zip = await JSZip.loadAsync(buffer);
-  const raw: { path: string; entry: JSZip.JSZipObject }[] = [];
+  const raw: { path: string; entry: JSZip.JSZipObject; size: number }[] = [];
   const binaryIgnored: string[] = [];
+  const extraModels: ExtraModelInfo[] = [];
+  const extraCpl: ExtraCplInfo[] = [];
   zip.forEach((path, entry) => {
     if (entry.dir) return;
     const base = path.split('/').pop() || path;
-    const size = (entry as unknown as { _data?: { uncompressedSize?: number } })._data?.uncompressedSize;
+    const rawSize = (entry as unknown as { _data?: { uncompressedSize?: number } })._data?.uncompressedSize;
+    const size = typeof rawSize === 'number' && Number.isFinite(rawSize) ? rawSize : 0;
+    const extMatch = base.match(/\.([^.]+)$/);
+    const ext = extMatch ? extMatch[1].toLowerCase() : '';
+    if (MODEL_EXT_RE.test(base)) {
+      EXTRA_ENTRIES.set(path, entry);
+      extraModels.push({ path, name: base, ext, size });
+      binaryIgnored.push(base);
+      return;
+    }
+    if (MODEL_AUX_EXT_RE.test(base)) {
+      EXTRA_ENTRIES.set(path, entry);
+      binaryIgnored.push(base);
+      return;
+    }
     if (BINARY_EXT_RE.test(base)) {
       binaryIgnored.push(base);
       return;
     }
-    if (typeof size === 'number' && size > MAX_ENTRY_BYTES) {
+    if (size > MAX_ENTRY_BYTES) {
       console.warn(`pcb.worker: skipped oversized entry ${path} (${size} bytes)`);
       binaryIgnored.push(base);
       return;
     }
-    raw.push({ path, entry });
+    raw.push({ path, entry, size });
   });
   post({ id, progress: `Распаковка ${raw.length} файлов…` });
 
   const entries: { path: string; text: string }[] = [];
-  for (const { path, entry } of raw) entries.push({ path, text: await entry.async('string') });
+  for (const { path, entry, size } of raw) {
+    const text = await entry.async('string');
+    entries.push({ path, text });
+    const base = path.split('/').pop() || path;
+    if (CPL_EXT_RE.test(base) && (CPL_NAME_RE.test(base) || looksLikeCplHeader(text.slice(0, 1024)))) {
+      EXTRA_ENTRIES.set(path, entry);
+      extraCpl.push({ path, name: base, size: size || text.length });
+    }
+  }
   const res = classifyFiles(entries);
   FILES = res.texts;
   DET = res.dets;
-  return { layers: res.layers, ignored: [...res.ignored, ...binaryIgnored] };
+  return {
+    layers: res.layers,
+    ignored: [...res.ignored, ...binaryIgnored],
+    extras: { models: extraModels, cpl: extraCpl },
+  };
+}
+
+async function doGetExtraBytes(path: string): Promise<ArrayBuffer> {
+  const entry = EXTRA_ENTRIES.get(path);
+  if (!entry) throw new Error(`Файл не найден в архиве: ${path}`);
+  const rawSize = (entry as unknown as { _data?: { uncompressedSize?: number } })._data?.uncompressedSize;
+  if (typeof rawSize === 'number' && rawSize > MAX_EXTRA_BYTES) {
+    throw new Error(`Файл слишком большой (${(rawSize / 1048576).toFixed(1)} МБ, лимит 25 МБ)`);
+  }
+  const buf = await entry.async('arraybuffer');
+  if (buf.byteLength > MAX_EXTRA_BYTES) {
+    throw new Error(`Файл слишком большой (${(buf.byteLength / 1048576).toFixed(1)} МБ, лимит 25 МБ)`);
+  }
+  return buf;
+}
+
+async function doGetExtraText(path: string): Promise<string> {
+  const entry = EXTRA_ENTRIES.get(path);
+  if (!entry) throw new Error(`Файл не найден в архиве: ${path}`);
+  const rawSize = (entry as unknown as { _data?: { uncompressedSize?: number } })._data?.uncompressedSize;
+  if (typeof rawSize === 'number' && rawSize > MAX_EXTRA_TEXT_BYTES) {
+    throw new Error(`Файл слишком большой (${(rawSize / 1048576).toFixed(1)} МБ, лимит 10 МБ)`);
+  }
+  const text = await entry.async('string');
+  if (text.length > MAX_EXTRA_TEXT_BYTES) {
+    throw new Error(`Файл слишком большой (${(text.length / 1048576).toFixed(1)} МБ, лимит 10 МБ)`);
+  }
+  return text;
 }
 
 async function doAnalyze(mapping: MappingEntry[], id: number): Promise<AnalyzeResult> {
@@ -232,6 +306,12 @@ self.onmessage = async (e: MessageEvent<Req>) => {
     } else if (msg.cmd === 'build3d') {
       const { result, transfer } = await doBuild3d(msg, msg.id);
       post({ id: msg.id, ok: true, result }, transfer);
+    } else if (msg.cmd === 'getExtraBytes') {
+      const result = await doGetExtraBytes(msg.path);
+      post({ id: msg.id, ok: true, result }, [result]);
+    } else if (msg.cmd === 'getExtraText') {
+      const result = await doGetExtraText(msg.path);
+      post({ id: msg.id, ok: true, result });
     }
   } catch (err) {
     post({ id: msg.id, ok: false, error: err instanceof Error ? err.message : String(err) });

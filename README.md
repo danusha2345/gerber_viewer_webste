@@ -6,6 +6,8 @@
 - **Онлайн-демо:** [danusha2345.github.io/gerber_viewer_webste](https://danusha2345.github.io/gerber_viewer_webste/)
 - **Поддержать проект:** [boosty.to/danusha/donate](https://boosty.to/danusha/donate)
 
+![Gerber Viewer — демо 8-слойной платы ButterStick r1.0a](docs/demo.png)
+
 ## Возможности
 
 - **2D / 3D WebGL** — Clipper2-WASM + Web Workers + Three.js, кэширование геометрии в IndexedDB, поддержка плат 8–16+ слоёв, SVG-фолбэк.

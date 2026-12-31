@@ -4,6 +4,7 @@
 Работает **100% локально** — архивы плат не покидают компьютер пользователя.
 
 - **Онлайн-демо:** [danusha2345.github.io/gerber_viewer_webste](https://danusha2345.github.io/gerber_viewer_webste/)
+- **Скачать для Windows (portable `.exe`):** [GerberViewer-v1.0.0-win64.exe](https://github.com/danusha2345/gerber_viewer_webste/releases/download/v1.0.0/GerberViewer-v1.0.0-win64.exe)
 - **Поддержать проект:** [boosty.to/danusha/donate](https://boosty.to/danusha/donate)
 
 ![Gerber Viewer — демо 8-слойной платы ButterStick r1.0a](docs/demo.png)

@@ -17,3 +17,7 @@
 .playwright-cli/
 __pycache__/
 *.py[cod]
+
+# сборка desktop (.exe)
+desktop/target/
+*.exe

@@ -436,11 +436,13 @@ export function ViewerGL({
         modelsRoot.visible = false;
         scene.add(modelsRoot);
         modelsRootRef.current = modelsRoot;
-        // свет «от глаз» (headlight): следует за камерой → одинаковое освещение при вращении,
-        // без «бегающего» блеска. Плюс яркий ambient, чтобы плата не была тёмной.
-        scene.add(new THREE.AmbientLight(0xffffff, 1.7));
-        const head = new THREE.DirectionalLight(0xffffff, 1.25);
+        // Сбалансированный свет без пересвета и без зеркального белого блика (N·H = 1.0)
+        // в ортографическом 2D: источник слегка смещён вправо-вверх относительно камеры.
+        scene.add(new THREE.AmbientLight(0xffffff, 1.05));
+        const head = new THREE.DirectionalLight(0xffffff, 0.75);
         const headTarget = new THREE.Object3D();
+        const headRight = new THREE.Vector3();
+        const headUp = new THREE.Vector3();
         scene.add(head); scene.add(headTarget);
         head.target = headTarget;
 
@@ -856,7 +858,10 @@ export function ViewerGL({
           if (!needs && !moved) return; // простой → кадр не рисуем (GPU отдыхает)
           needs = false;
           updateMeasureDotScale();
-          head.position.copy(cam.position); // свет всегда со стороны камеры
+          const dist = Math.max(cam.position.distanceTo(controls.target), 1);
+          headRight.set(1, 0, 0).applyQuaternion(cam.quaternion);
+          headUp.set(0, 1, 0).applyQuaternion(cam.quaternion);
+          head.position.copy(cam.position).addScaledVector(headRight, dist * 0.35).addScaledVector(headUp, dist * 0.35);
           headTarget.position.copy(controls.target); headTarget.updateMatrixWorld();
           renderer.render(scene, cam);
           if (!readyFiredRef.current) {

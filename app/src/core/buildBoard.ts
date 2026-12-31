@@ -6,12 +6,12 @@ import type { BoardGeom, MatKey } from './boardGeom';
 type THREENS = typeof import('three');
 
 export const MASK_PRESETS = [
-  { id: 'green', hex: '#065c29', opacity: 0.85, roughness: 0.42, silk: 0xf2f2f2 },
-  { id: 'black', hex: '#111419', opacity: 0.93, roughness: 0.62, silk: 0xf2f2f2 },
-  { id: 'blue', hex: '#083b8a', opacity: 0.89, roughness: 0.38, silk: 0xf2f2f2 },
-  { id: 'red', hex: '#9e1118', opacity: 0.89, roughness: 0.38, silk: 0xf2f2f2 },
-  { id: 'white', hex: '#eef1f5', opacity: 0.94, roughness: 0.45, silk: 0x181c22 },
-  { id: 'purple', hex: '#46167a', opacity: 0.89, roughness: 0.38, silk: 0xf2f2f2 },
+  { id: 'green', hex: '#075e2b', opacity: 0.86, roughness: 0.78, silk: 0xf2f2f2 },
+  { id: 'black', hex: '#0f1217', opacity: 0.93, roughness: 0.86, silk: 0xf2f2f2 },
+  { id: 'blue', hex: '#0b3d91', opacity: 0.89, roughness: 0.78, silk: 0xf2f2f2 },
+  { id: 'red', hex: '#9e1018', opacity: 0.89, roughness: 0.78, silk: 0xf2f2f2 },
+  { id: 'white', hex: '#e8ecf2', opacity: 0.94, roughness: 0.80, silk: 0x181c22 },
+  { id: 'purple', hex: '#47157a', opacity: 0.89, roughness: 0.78, silk: 0xf2f2f2 },
 ] as const;
 
 export const DEFAULT_MASK_COLOR = MASK_PRESETS[0].hex;
@@ -31,7 +31,7 @@ export interface BuiltBoard {
 
 // цвета по модели pcb-stackup: медь под маской (cu), открытая медь ENIG (cf, золото),
 // зелёная полупрозрачная маска (sm), белый шелк (ss), серая паста (sp).
-const COL = { fr4: 0x3e4248, cu: 0xb07a42, cf: 0xcca838, mask: 0x065c29, silk: 0xf2f2f2, paste: 0x9aa0a8, barrel: 0xb5743a };
+const COL = { fr4: 0x3e4248, cu: 0xb07a42, cf: 0xd9b038, mask: 0x075e2b, silk: 0xf2f2f2, paste: 0x9aa0a8, barrel: 0xb5743a };
 
 export function assembleBoard(THREE: THREENS, geom: BoardGeom): BuiltBoard {
   const disposables: { dispose: () => void }[] = [];
@@ -40,7 +40,7 @@ export function assembleBoard(THREE: THREENS, geom: BoardGeom): BuiltBoard {
 
   const fr4Mat = track(new THREE.MeshStandardMaterial({ color: COL.fr4, roughness: 0.85, metalness: 0.05, side: THREE.DoubleSide }));
   const cuMat = track(new THREE.MeshStandardMaterial({ color: COL.cu, roughness: 0.55, metalness: 0.45, side: THREE.DoubleSide }));
-  const maskMat = track(new THREE.MeshStandardMaterial({ color: COL.mask, roughness: 0.42, metalness: 0.05, transparent: true, opacity: 0.85, depthWrite: false, side: THREE.DoubleSide }));
+  const maskMat = track(new THREE.MeshStandardMaterial({ color: COL.mask, roughness: 0.78, metalness: 0.0, transparent: true, opacity: 0.86, depthWrite: false, side: THREE.DoubleSide }));
   const silkMat = track(new THREE.MeshStandardMaterial({ color: COL.silk, roughness: 0.8, metalness: 0, side: THREE.DoubleSide }));
   const mats: Record<MatKey, import('three').Material> = {
     fr4: fr4Mat,

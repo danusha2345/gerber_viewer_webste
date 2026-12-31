@@ -5,6 +5,17 @@ import type { BoardGeom, MatKey } from './boardGeom';
 
 type THREENS = typeof import('three');
 
+export const MASK_PRESETS = [
+  { id: 'green', hex: '#0b6b34', opacity: 0.78, silk: 0xf2f2f2 },
+  { id: 'black', hex: '#171a20', opacity: 0.88, silk: 0xf2f2f2 },
+  { id: 'blue', hex: '#124891', opacity: 0.80, silk: 0xf2f2f2 },
+  { id: 'red', hex: '#a31b24', opacity: 0.80, silk: 0xf2f2f2 },
+  { id: 'white', hex: '#e4e7ec', opacity: 0.90, silk: 0x181c22 },
+  { id: 'purple', hex: '#4f237d', opacity: 0.82, silk: 0xf2f2f2 },
+] as const;
+
+export const DEFAULT_MASK_COLOR = '#0b6b34';
+
 export interface BuiltBoard {
   group: import('three').Group;
   dispose: () => void;
@@ -12,6 +23,8 @@ export interface BuiltBoard {
   setVisible: (enabled: Record<string, boolean>) => void;
   /** полупрозрачный текстолит (X-Ray) для осмотра отверстий и обратной стороны */
   setXray: (on: boolean) => void;
+  /** цвет паяльной маски (авто-подбор контраста шелкографии и сохранение X-Ray) */
+  setMaskColor: (hex: string) => void;
   mmW: number;
   mmH: number;
 }
@@ -28,6 +41,7 @@ export function assembleBoard(THREE: THREENS, geom: BoardGeom): BuiltBoard {
   const fr4Mat = track(new THREE.MeshStandardMaterial({ color: COL.fr4, roughness: 0.85, metalness: 0.05, side: THREE.DoubleSide }));
   const cuMat = track(new THREE.MeshStandardMaterial({ color: COL.cu, roughness: 0.55, metalness: 0.45, side: THREE.DoubleSide }));
   const maskMat = track(new THREE.MeshStandardMaterial({ color: COL.mask, roughness: 0.5, metalness: 0.05, transparent: true, opacity: 0.78, depthWrite: false, side: THREE.DoubleSide }));
+  const silkMat = track(new THREE.MeshStandardMaterial({ color: COL.silk, roughness: 0.8, metalness: 0, side: THREE.DoubleSide }));
   const mats: Record<MatKey, import('three').Material> = {
     fr4: fr4Mat,
     cu: cuMat,
@@ -35,7 +49,7 @@ export function assembleBoard(THREE: THREENS, geom: BoardGeom): BuiltBoard {
     // маска полупрозрачная → медь/дорожки под ней просвечивают; 0.78 — как у pcb-stackup:
     // полив читается мягко, а не «вторым салатовым слоем»
     mask: maskMat,
-    silk: track(new THREE.MeshStandardMaterial({ color: COL.silk, roughness: 0.8, metalness: 0, side: THREE.DoubleSide })),
+    silk: silkMat,
     paste: track(new THREE.MeshStandardMaterial({ color: COL.paste, roughness: 0.6, metalness: 0.25, side: THREE.DoubleSide })),
   };
 
@@ -91,18 +105,32 @@ export function assembleBoard(THREE: THREENS, geom: BoardGeom): BuiltBoard {
     });
   };
 
-  const setXray = (on: boolean) => {
-    fr4Mat.transparent = on;
-    fr4Mat.opacity = on ? 0.18 : 1;
-    fr4Mat.depthWrite = !on;
+  let curMaskHex = DEFAULT_MASK_COLOR;
+  let xrayOn = false;
+  const applyMaskAndXray = () => {
+    const preset = MASK_PRESETS.find((p) => p.hex.toLowerCase() === curMaskHex.toLowerCase()) ?? MASK_PRESETS[0];
+    fr4Mat.transparent = xrayOn;
+    fr4Mat.opacity = xrayOn ? 0.18 : 1;
+    fr4Mat.depthWrite = !xrayOn;
     fr4Mat.needsUpdate = true;
-    maskMat.opacity = on ? 0.25 : 0.78;
+    maskMat.color.set(curMaskHex);
+    maskMat.opacity = xrayOn ? 0.25 : preset.opacity;
     maskMat.needsUpdate = true;
-    cuMat.transparent = on;
-    cuMat.opacity = on ? 0.55 : 1;
-    cuMat.depthWrite = !on;
+    silkMat.color.setHex(preset.silk);
+    silkMat.needsUpdate = true;
+    cuMat.transparent = xrayOn;
+    cuMat.opacity = xrayOn ? 0.55 : 1;
+    cuMat.depthWrite = !xrayOn;
     cuMat.needsUpdate = true;
   };
+  const setXray = (on: boolean) => {
+    xrayOn = on;
+    applyMaskAndXray();
+  };
+  const setMaskColor = (hex: string) => {
+    curMaskHex = hex;
+    applyMaskAndXray();
+  };
 
-  return { group, mmW: geom.mmW, mmH: geom.mmH, setVisible, setXray, dispose: () => disposables.forEach((d) => d.dispose()) };
+  return { group, mmW: geom.mmW, mmH: geom.mmH, setVisible, setXray, setMaskColor, dispose: () => disposables.forEach((d) => d.dispose()) };
 }

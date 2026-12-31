@@ -63,6 +63,7 @@ const RU = {
   'layers.groupBottom': 'Низ',
   'layers.groupDrill': 'Сверловка',
   'layers.groupOther': 'Прочее',
+  'layers.maskColorTitle': 'Выбрать цвет паяльной маски',
 
   'metrics.heading': 'Параметры платы',
   'metrics.dimensions': 'Габариты, мм',
@@ -200,6 +201,7 @@ const EN: Record<TranslationKey, string> = {
   'layers.groupBottom': 'Bottom',
   'layers.groupDrill': 'Drill',
   'layers.groupOther': 'Other',
+  'layers.maskColorTitle': 'Choose solder mask color',
 
   'metrics.heading': 'Board parameters',
   'metrics.dimensions': 'Dimensions, mm',
@@ -335,6 +337,7 @@ const ZH: Record<TranslationKey, string> = {
   'layers.groupBottom': '底层',
   'layers.groupDrill': '钻孔',
   'layers.groupOther': '其他',
+  'layers.maskColorTitle': '选择阻焊层颜色',
 
   'metrics.heading': '电路板参数',
   'metrics.dimensions': '尺寸，mm',

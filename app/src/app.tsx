@@ -3,6 +3,7 @@ import './core/boot-polyfills';
 import { PcbWorker } from './core/workerClient';
 import { postMetrics, postQuote, postReady, postReset } from './core/bridge';
 import { exportSvgToPng } from './core/exportPng';
+import { DEFAULT_MASK_COLOR } from './core/buildBoard';
 import {
   getLocale, LOCALE_LABEL, LOCALES, setLocale as persistLocale,
   translate, translateProgress, type Locale,
@@ -68,6 +69,7 @@ export function App() {
   const [ignored, setIgnored] = useState<string[]>([]);
   const [result, setResult] = useState<AnalyzeResult | null>(null);
   const [side, setSide] = useState<'top' | 'bottom'>('top');
+  const [maskColor, setMaskColor] = useState<string>(DEFAULT_MASK_COLOR);
   const [viewMode, setViewMode] = useState<'2d' | '3d'>('2d');
   const [sidebarOpen, setSidebarOpen] = useState(() => !compactScreen());
   const [geom3d, setGeom3d] = useState<import('./core/boardGeom').BoardGeom | null>(null);
@@ -405,7 +407,7 @@ export function App() {
             {phase === 'viewing' && result && (
               <>
                 <MetricsPanel metrics={result.metrics} warnings={result.warnings} onCalculate={onCalculate} canCalculate={canCalc} locale={locale} />
-                <LayerPanel layers={layers} onToggle={onToggleLayer} onAll={onAllLayers} locale={locale} />
+                <LayerPanel layers={layers} onToggle={onToggleLayer} onAll={onAllLayers} maskColor={maskColor} onMaskColor={setMaskColor} locale={locale} />
               </>
             )}
             {(phase === 'mapping' || (phase === 'busy' && !result)) && (
@@ -430,7 +432,7 @@ export function App() {
                         подменяет SVG без пустого экрана и без вспышки «Построение 3D…». */}
                     <ViewerGL geom={geom3d} progress={progress3d} enabled={roleEnabled} mode={geom3d ? viewMode : '3d'}
                       side={side} initView2d={initView2d()} onMode={setViewMode} onSide={setSide} onExport={onExport}
-                      exporting={exporting} onError={onGlError} onReady={onGlReady} locale={locale}
+                      exporting={exporting} onError={onGlError} onReady={onGlReady} locale={locale} maskColor={maskColor}
                       extras={extras} boardCenter={boardCenter} onLoadExtraBytes={loadExtraBytes} onLoadExtraText={loadExtraText} />
                   </div>
                 )}

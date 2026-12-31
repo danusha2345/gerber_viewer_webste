@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { BoardGeom } from '../core/boardGeom';
-import { assembleBoard, type BuiltBoard } from '../core/buildBoard';
+import { assembleBoard, DEFAULT_MASK_COLOR, type BuiltBoard } from '../core/buildBoard';
 import { translate, translateProgress, type Locale } from '../core/i18n';
 import type { ArchiveExtras } from '../core/types';
 import type { LoadedModel3D } from '../core/models3d';
@@ -27,6 +27,7 @@ interface Props {
   onError?: (message: string) => void;
   onReady?: () => void;
   locale: Locale;
+  maskColor?: string;
   extras?: ArchiveExtras | null;
   boardCenter?: { cxMm: number; cyMm: number } | null;
   onLoadExtraBytes?: (path: string) => Promise<ArrayBuffer>;
@@ -40,6 +41,7 @@ interface GlApi {
   setProj: (m: 'persp' | 'ortho') => void;
   setMode: (mode: '2d' | '3d', side: 'top' | 'bottom') => void;
   setXray: (on: boolean) => void;
+  setMaskColor: (hex: string) => void;
   syncMeasure: () => void;
   zoomBy: (f: number) => void;
   fit: () => void;
@@ -60,7 +62,7 @@ type ScalePreset = 'auto' | '1' | '2.54' | '1000';
 
 export function ViewerGL({
   geom, progress, enabled, mode, side, initView2d, onMode, onSide, onExport, exporting, onError, onReady, locale,
-  extras, boardCenter, onLoadExtraBytes, onLoadExtraText,
+  maskColor = DEFAULT_MASK_COLOR, extras, boardCenter, onLoadExtraBytes, onLoadExtraText,
 }: Props) {
   const t = (key: Parameters<typeof translate>[1], vars?: Record<string, string | number>) =>
     translate(locale, key, vars);
@@ -109,6 +111,8 @@ export function ViewerGL({
   const [xray, setXray] = useState(false);
   const xrayRef = useRef(xray);
   xrayRef.current = xray;
+  const maskColorRef = useRef(maskColor);
+  maskColorRef.current = maskColor;
   const [measure, setMeasure] = useState(false);
   const measureRef = useRef(measure);
   measureRef.current = measure;
@@ -385,6 +389,7 @@ export function ViewerGL({
   useEffect(() => { if (mode === '3d') apiRef.current?.setProj(proj); }, [proj]);
   useEffect(() => { apiRef.current?.setMode(mode, side); }, [mode, side]);
   useEffect(() => { apiRef.current?.setXray(xray); }, [xray]);
+  useEffect(() => { apiRef.current?.setMaskColor(maskColor); }, [maskColor]);
   useEffect(() => {
     if (!measure) measureStateRef.current = { a: null, b: null, hover: null };
     apiRef.current?.syncMeasure();
@@ -418,6 +423,7 @@ export function ViewerGL({
         builtRef.current = built;
         cleanup = () => { built.dispose(); builtRef.current = null; };
         built.setVisible(enabledRef.current); // начальная видимость
+        built.setMaskColor(maskColorRef.current);
         built.setXray(xrayRef.current);
 
         let cw = mount.clientWidth || 800, ch = mount.clientHeight || 600;
@@ -713,6 +719,7 @@ export function ViewerGL({
           setBg: (c) => { scene.background = new THREE.Color(c); invalidate(); },
           setProj: swapProj, setMode,
           setXray: (on) => { built.setXray(on); invalidate(); },
+          setMaskColor: (hex) => { built.setMaskColor(hex); invalidate(); },
           syncMeasure, zoomBy, fit, invalidate,
           setGeometry: (next) => {
             try {
@@ -722,6 +729,7 @@ export function ViewerGL({
               diag = Math.hypot(mmW, mmH) || 100;
               thickness = next.thickness;
               replacement.setVisible(enabledRef.current);
+              replacement.setMaskColor(maskColorRef.current);
               replacement.setXray(xrayRef.current);
               scene.remove(built.group); built.dispose();
               built = replacement; builtRef.current = built;

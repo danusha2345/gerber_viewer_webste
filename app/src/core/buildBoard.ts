@@ -26,13 +26,15 @@ export function assembleBoard(THREE: THREENS, geom: BoardGeom): BuiltBoard {
   const group = new THREE.Group();
 
   const fr4Mat = track(new THREE.MeshStandardMaterial({ color: COL.fr4, roughness: 0.85, metalness: 0.05, side: THREE.DoubleSide }));
+  const cuMat = track(new THREE.MeshStandardMaterial({ color: COL.cu, roughness: 0.55, metalness: 0.45, side: THREE.DoubleSide }));
+  const maskMat = track(new THREE.MeshStandardMaterial({ color: COL.mask, roughness: 0.5, metalness: 0.05, transparent: true, opacity: 0.78, depthWrite: false, side: THREE.DoubleSide }));
   const mats: Record<MatKey, import('three').Material> = {
     fr4: fr4Mat,
-    cu: track(new THREE.MeshStandardMaterial({ color: COL.cu, roughness: 0.55, metalness: 0.45, side: THREE.DoubleSide })),
+    cu: cuMat,
     cf: track(new THREE.MeshStandardMaterial({ color: COL.cf, roughness: 0.45, metalness: 0.55, side: THREE.DoubleSide })),
     // маска полупрозрачная → медь/дорожки под ней просвечивают; 0.78 — как у pcb-stackup:
     // полив читается мягко, а не «вторым салатовым слоем»
-    mask: track(new THREE.MeshStandardMaterial({ color: COL.mask, roughness: 0.5, metalness: 0.05, transparent: true, opacity: 0.78, depthWrite: false, side: THREE.DoubleSide })),
+    mask: maskMat,
     silk: track(new THREE.MeshStandardMaterial({ color: COL.silk, roughness: 0.8, metalness: 0, side: THREE.DoubleSide })),
     paste: track(new THREE.MeshStandardMaterial({ color: COL.paste, roughness: 0.6, metalness: 0.25, side: THREE.DoubleSide })),
   };
@@ -91,9 +93,15 @@ export function assembleBoard(THREE: THREENS, geom: BoardGeom): BuiltBoard {
 
   const setXray = (on: boolean) => {
     fr4Mat.transparent = on;
-    fr4Mat.opacity = on ? 0.28 : 1;
+    fr4Mat.opacity = on ? 0.18 : 1;
     fr4Mat.depthWrite = !on;
     fr4Mat.needsUpdate = true;
+    maskMat.opacity = on ? 0.25 : 0.78;
+    maskMat.needsUpdate = true;
+    cuMat.transparent = on;
+    cuMat.opacity = on ? 0.55 : 1;
+    cuMat.depthWrite = !on;
+    cuMat.needsUpdate = true;
   };
 
   return { group, mmW: geom.mmW, mmH: geom.mmH, setVisible, setXray, dispose: () => disposables.forEach((d) => d.dispose()) };

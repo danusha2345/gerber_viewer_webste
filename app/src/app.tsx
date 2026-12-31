@@ -351,7 +351,7 @@ export function App() {
           <h1>{t('app.title')}</h1>
           <div class="appbar-meta">
             <span class="badge file-badge" title={fileName}>{fileName}</span>
-            {ignored.length > 0 && <span class="badge ignored-badge">{t('app.skipped', { count: ignored.length })}</span>}
+            {ignored.length > 0 && <span class="badge ignored-badge" title={ignored.join('\n')}>{t('app.skipped', { count: ignored.length })}</span>}
           </div>
           <div class="appbar-actions">
             {phase === 'viewing' && (

@@ -86,7 +86,7 @@ select, input[type="text"] {
 .donate-pill svg { width: 14px; height: 14px; flex: none; }
 .dz-donate { margin-top: 20px; }
 .file-badge { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ignored-badge { flex: none; white-space: nowrap; }
+.ignored-badge { flex: none; white-space: nowrap; cursor: help; }
 .workspace { display: grid; grid-template-columns: 340px 1fr; gap: 0; flex: 1; min-height: 0; }
 .workspace.collapsed { grid-template-columns: 0 1fr; }   /* свёрнуто → плата на всю ширину */
 /* НЕ display:none (иначе вьюпорт уедет в нулевую колонку грида) — колонка 0px + клип содержимого */
@@ -117,6 +117,8 @@ select, input[type="text"] {
 }
 .sample-btn:hover:not(:disabled) { filter: brightness(1.12); }
 .sample-btn:disabled { opacity: 0.6; cursor: default; }
+.sample-btn-secondary { background: var(--panel-2); border: 1px solid var(--line); color: var(--text); }
+.sample-btn-secondary:hover:not(:disabled) { border-color: var(--accent); filter: none; }
 
 /* ---- mapping table (grid, без наложений) ---- */
 .mapping-card { display: flex; flex-direction: column; flex: 1; min-height: 0; }
@@ -231,6 +233,7 @@ select, input[type="text"] {
   .dz-stack { width: min(100%, 560px); }
   .dropzone { width: 100%; padding: 24px 18px; }
   .dropzone .big { font-size: 17px; }
+  .sample-btn { min-height: 44px; }
   .layer-item { min-height: 44px; }
 }
 @media (max-height: 400px) {

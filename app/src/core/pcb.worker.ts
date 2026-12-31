@@ -126,9 +126,11 @@ async function buildParallel(texts: BoardTexts, common: GeomCommon, clipReady: P
       if (t.copper != null) tasks.push(spawn('copper', side));
       else maskW[side]?.postMessage({ cuSolid: [] }); // меди нет — золото пустое
     }
-    const partsArr = await Promise.all(tasks);
-    await clipReady;
-    const base = computeBoardGeom({ data: { ...emptyTrees(common.units), outline: common.outline }, scope: 'base', ...common, onProgress });
+    // считаем текстолит/стволы ПАРАЛЛЕЛЬНО с 4 под-воркерами меди и маски
+    const basePromise = clipReady.then(() =>
+      computeBoardGeom({ data: { ...emptyTrees(common.units), outline: common.outline }, scope: 'base', ...common, onProgress })
+    );
+    const [partsArr, base] = await Promise.all([Promise.all(tasks), basePromise]);
     return { ...base, parts: [...base.parts, ...partsArr.flat()] };
   } finally {
     workers.forEach((w) => w.terminate()); // и по успеху, и по сбою (иначе mask-задача ждёт cuSolid вечно)

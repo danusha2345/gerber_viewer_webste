@@ -123,24 +123,73 @@ function guardM<T>(op: () => T): T {
   try { return op(); } catch (e) { if (isAbort(e)) deadM = true; throw e; }
 }
 
+function unionRaw(m: ClipModule, subject: Contours, eps = 0): Contours {
+  let s: PathsD | null = null;
+  let r: PathsD | null = null;
+  try {
+    s = toPaths(m, subject);
+    r = m.UnionSelfD(s, m.FillRule.NonZero, PRECISION);
+    if (eps > 0) { const sim = m.SimplifyPathsD(r, eps, true); r.delete(); r = sim; }
+    return fromPaths(r);
+  } finally {
+    r?.delete();
+    s?.delete();
+  }
+}
+
+const SPATIAL_UNION_THRESHOLD = 4096;
+const SPATIAL_UNION_GRID = 8;
+
 /** eps > 0 → RDP-упрощение результата: последующие булевы операции/триангуляция работают
  *  на кратно меньшем числе точек. Возможные самопересечения от RDP булевым операциям не
- *  страшны (NONZERO), а перед триангуляцией их вычищает triangulate(). */
+ *  страшны (NONZERO), а перед триангуляцией их вычищает triangulate().
+ *  Для больших чисто-положительных наборов (без CW-дыр) используется 8×8 пространственное
+ *  разбиение (A∪B)∪(C∪D) ≡ A∪B∪C∪D — в 2.5–5× быстрее одного UnionSelfD на тяжёлых платах. */
 export function union(subject: Contours, eps = 0): Contours {
   if (!subject.length) return [];
   const m = mod();
   return guardM(() => {
-    let s: PathsD | null = null;
-    let r: PathsD | null = null;
-    try {
-      s = toPaths(m, subject);
-      r = m.UnionSelfD(s, m.FillRule.NonZero, PRECISION);
-      if (eps > 0) { const sim = m.SimplifyPathsD(r, eps, true); r.delete(); r = sim; }
-      return fromPaths(r);
-    } finally {
-      r?.delete();
-      s?.delete();
+    if (subject.length < SPATIAL_UNION_THRESHOLD || hasHoleContour(subject)) {
+      return unionRaw(m, subject, eps);
     }
+    const n = subject.length;
+    const bx = new Float64Array(n * 4);
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (let i = 0; i < n; i++) {
+      const c = subject[i];
+      let x0 = c[0], y0 = c[1], x1 = c[0], y1 = c[1];
+      for (let j = 2; j < c.length; j += 2) {
+        const x = c[j], y = c[j + 1];
+        if (x < x0) x0 = x; else if (x > x1) x1 = x;
+        if (y < y0) y0 = y; else if (y > y1) y1 = y;
+      }
+      const o = i * 4;
+      bx[o] = x0; bx[o + 1] = y0; bx[o + 2] = x1; bx[o + 3] = y1;
+      if (x0 < minX) minX = x0;
+      if (y0 < minY) minY = y0;
+      if (x1 > maxX) maxX = x1;
+      if (y1 > maxY) maxY = y1;
+    }
+    const G = SPATIAL_UNION_GRID;
+    const w = (maxX - minX) / G || 1;
+    const h = (maxY - minY) / G || 1;
+    const buckets: Contours[] = Array.from({ length: G * G }, () => []);
+    const merged: Contours = [];
+    for (let i = 0; i < n; i++) {
+      const o = i * 4;
+      const x0 = bx[o], y0 = bx[o + 1], x1 = bx[o + 2], y1 = bx[o + 3];
+      if (x1 - x0 > w || y1 - y0 > h) { merged.push(subject[i]); continue; }
+      const gx = Math.min(G - 1, Math.max(0, Math.floor(((x0 + x1) * 0.5 - minX) / w)));
+      const gy = Math.min(G - 1, Math.max(0, Math.floor(((y0 + y1) * 0.5 - minY) / h)));
+      buckets[gy * G + gx].push(subject[i]);
+    }
+    for (const b of buckets) {
+      if (!b.length) continue;
+      if (b.length === 1) { merged.push(b[0]); continue; }
+      const u = unionRaw(m, b);
+      for (let i = 0; i < u.length; i++) merged.push(u[i]);
+    }
+    return unionRaw(m, merged, eps);
   });
 }
 

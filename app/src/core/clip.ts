@@ -59,6 +59,9 @@ const mod = (): ClipModule => {
 const isAbort = (e: unknown): boolean =>
   e instanceof Error && (e.constructor.name === 'RuntimeError' || /[Aa]bort/.test(e.message));
 
+// переиспользуемый буфер под (x,y,z)-триплеты — снижает нагрузку на GC в toPaths()
+let scratchBuf = new Float64Array(1024 * 3);
+
 // PathD хранит точки триплетами (x,y,z) в куче wasm — заливаем одним assign() без
 // пообъектного маршалинга (миллионы точек на тяжёлых платах)
 function toPaths(m: ClipModule, contours: Contours): PathsD {
@@ -67,8 +70,18 @@ function toPaths(m: ClipModule, contours: Contours): PathsD {
     for (const c of contours) {
       const n = c.length >> 1;
       if (n < 3) continue;
-      const arr = new Float64Array(n * 3);
-      for (let i = 0; i < n; i++) { arr[i * 3] = c[i * 2]; arr[i * 3 + 1] = c[i * 2 + 1]; }
+      const need = n * 3;
+      if (scratchBuf.length < need) {
+        let cap = scratchBuf.length || 1024;
+        while (cap < need) cap *= 2;
+        scratchBuf = new Float64Array(cap);
+      }
+      const arr = need === scratchBuf.length ? scratchBuf : scratchBuf.subarray(0, need);
+      for (let i = 0; i < n; i++) {
+        arr[i * 3] = c[i * 2];
+        arr[i * 3 + 1] = c[i * 2 + 1];
+        arr[i * 3 + 2] = 0;
+      }
       const p = new m.PathD();
       try {
         p.assign(arr);
@@ -172,6 +185,20 @@ export function intersection(subject: Contours, clip: Contours): Contours {
   });
 }
 
+function hasHoleContour(contours: Contours): boolean {
+  for (const c of contours) {
+    const n = c.length;
+    if (n < 6) continue;
+    let acc = 0;
+    for (let i = 0; i < n; i += 2) {
+      const j = i + 2 < n ? i + 2 : 0;
+      acc += c[i] * c[j + 1] - c[j] * c[i + 1];
+    }
+    if (acc < 0) return true;
+  }
+  return false;
+}
+
 /** Триангуляция контуров ЦЕЛИКОМ в wasm (на порядок быстрее libtess):
  *  union NONZERO (нормализует перекрытия/полярность как libtess И вычищает почти-
  *  вырожденные фичи, на которых триангулятор кидает C++-исключение) → ушная триангуляция.
@@ -180,12 +207,14 @@ export function intersection(subject: Contours, clip: Contours): Contours {
  *  ВАЛИДАЦИЯ ПЛОЩАДИ: TriangulateD на некоторых конфигурациях МОЛЧА теряет мелкие
  *  дыры (возвращает Success, но заливает окна). Сумма |треугольников| обязана сойтись
  *  с площадью региона — иначе фолбэк libtess.
- *  Регионы с отверстиями после нормализации идут сразу в libtess: на сложных масках
- *  WASM TriangulateD также аварийно останавливается. GLU сохраняет вложенную топологию
- *  независимо от доли площади маленьких via в большой плате.
+ *  Регионы с отверстиями идут сразу в libtess (проверяем до маршалинга в WASM, чтобы не
+ *  тратить UnionSelfD впустую на тяжёлых масках/меди): на сложных масках WASM TriangulateD
+ *  аварийно останавливается, а GLU сохраняет вложенную топологию.
  *  Выход — плоские пары [x1,y1,x2,y2,x3,y3,...] как у tessellate(); null → фолбэк libtess. */
 export function triangulate(contours: Contours): number[] | null {
   if (!contours.length || deadT || !MT) return null;
+  // быстрый JS-префильтр: регионы с отверстиями всё равно уходят в libtess
+  if (hasHoleContour(contours)) return null;
   const m = MT;
   let tr: { result: unknown; solution: PathsD };
   let regionArea = 0;

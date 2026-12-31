@@ -71,6 +71,42 @@ check('неполная серия не получает выдуманные с
 const explicit = classifyFiles([{ path: 'l0.grb', text: minimalGerber.replace('%MOMM*%', '%MOMM*%\n%TF.FileFunction,Copper,L1,Bot*%') }, { path: 'l1.grb', text: minimalGerber }]);
 check('X2 приоритетнее номера файла', explicit.layers[0].detection.side === 'bottom' && explicit.layers[0].detection.source === 'x2');
 
+// Синтетическая 16-слойная плата (top + bottom + 14 inner: KiCad X2 + Altium G1..G7):
+// проверяет корректный подсчёт слоёв меди и пропуск внутренних слоёв при рендере SVG.
+{
+  const rectOutline = '%FSLAX46Y46*%\n%MOMM*%\n%TF.FileFunction,Profile,NP*%\n%ADD10C,0.1*%\nD10*\nX0Y0D02*\nX100000000Y0D01*\nX100000000Y60000000D01*\nX0Y60000000D01*\nX0Y0D01*\nM02*';
+  const makeCu = (ff) => `%FSLAX46Y46*%\n%MOMM*%\n${ff ? `%TF.FileFunction,${ff}*%\n` : ''}%ADD10C,1*%\nD10*\nX10000000Y10000000D03*\nM02*`;
+  const bigInner = (ff) => {
+    const lines = ['%FSLAX46Y46*%', '%MOMM*%', ...(ff ? [`%TF.FileFunction,${ff}*%`] : []), '%ADD10C,0.2*%', 'D10*'];
+    for (let i = 0; i < 400; i++) lines.push(`X${(i * 200000) + 1000000}Y${(i % 20) * 2000000 + 1000000}D03*`);
+    lines.push('M02*');
+    return lines.join('\n');
+  };
+  const files16 = [
+    { path: 'board-Edge_Cuts.gbr', text: rectOutline },
+    { path: 'board-F_Cu.gbr', text: makeCu('Copper,L1,Top') },
+    { path: 'board-B_Cu.gbr', text: makeCu('Copper,L16,Bot') },
+    ...Array.from({ length: 7 }, (_, i) => ({ path: `board-In${i + 1}_Cu.gbr`, text: bigInner(`Copper,L${i + 2},Inr`) })),
+    ...Array.from({ length: 7 }, (_, i) => ({ path: `board.G${i + 1}`, text: bigInner(null) })),
+  ];
+  const cls16 = classifyFiles(files16);
+  const map16 = cls16.layers.map((l, i) => ({
+    name: l.name,
+    type: l.detection.type,
+    side: l.detection.side,
+    enabled: true,
+    order: i,
+  }));
+  const t16 = performance.now();
+  const res16 = await analyzeBoard(cls16.texts, cls16.dets, map16);
+  const dt16 = performance.now() - t16;
+  console.log('\nsynthetic_16layer_100x60');
+  check('16 медных слоёв учтено', res16.metrics.layersCount === 16, `получено ${res16.metrics.layersCount}`);
+  check('габариты 100×60', near(res16.metrics.length, 100, 0.3) && near(res16.metrics.width, 60, 0.3), `получено ${res16.metrics.length}×${res16.metrics.width}`);
+  check('SVG не пустой', res16.topSvg.length > 200 && res16.bottomSvg.length > 200);
+  check(`analyzeBoard быстрый (inner пропущены, ${dt16.toFixed(0)} мс)`, dt16 < 1500, `${dt16.toFixed(0)} мс`);
+}
+
 // --- синтетические: точная сверка с expected.json ---
 const expected = JSON.parse(await readFile(path.join(dataDir, 'generated/expected.json'), 'utf8'));
 for (const exp of expected) {

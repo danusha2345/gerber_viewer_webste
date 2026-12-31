@@ -42,13 +42,28 @@ let DET: Record<string, Detection> = {};
 const post = (m: Res, transfer?: Transferable[]) =>
   (self as unknown as Worker).postMessage(m, transfer ?? []);
 
+const BINARY_EXT_RE = /\.(png|jpe?g|gif|bmp|webp|ico|pdf|zip|7z|tar|gz|step|stp|stl|obj|xlsx?|docx?|bin|exe|dll|so)$/i;
+const MAX_ENTRY_BYTES = 50 * 1024 * 1024; // защита от OOM при распаковке гигантских бинарных вложений
+
 async function doUnzip(buffer: ArrayBuffer, id: number): Promise<UnzipResult> {
   FILES = {};
   DET = {};
   const zip = await JSZip.loadAsync(buffer);
   const raw: { path: string; entry: JSZip.JSZipObject }[] = [];
+  const binaryIgnored: string[] = [];
   zip.forEach((path, entry) => {
     if (entry.dir) return;
+    const base = path.split('/').pop() || path;
+    const size = (entry as unknown as { _data?: { uncompressedSize?: number } })._data?.uncompressedSize;
+    if (BINARY_EXT_RE.test(base)) {
+      binaryIgnored.push(base);
+      return;
+    }
+    if (typeof size === 'number' && size > MAX_ENTRY_BYTES) {
+      console.warn(`pcb.worker: skipped oversized entry ${path} (${size} bytes)`);
+      binaryIgnored.push(base);
+      return;
+    }
     raw.push({ path, entry });
   });
   post({ id, progress: `Распаковка ${raw.length} файлов…` });
@@ -58,7 +73,7 @@ async function doUnzip(buffer: ArrayBuffer, id: number): Promise<UnzipResult> {
   const res = classifyFiles(entries);
   FILES = res.texts;
   DET = res.dets;
-  return { layers: res.layers, ignored: res.ignored };
+  return { layers: res.layers, ignored: [...res.ignored, ...binaryIgnored] };
 }
 
 async function doAnalyze(mapping: MappingEntry[], id: number): Promise<AnalyzeResult> {

@@ -79,6 +79,11 @@ export function App() {
   const [analysisId, setAnalysisId] = useState(0); // ++ на каждый «Применить» (новый анализ)
   const layersRef = useRef<LayerEntry[]>([]);
   layersRef.current = layers;
+  const geom3dRef = useRef(geom3d);
+  geom3dRef.current = geom3d;
+  const glFailedRef = useRef(glFailed);
+  glFailedRef.current = glFailed;
+  const svgDirtyRef = useRef(false);
   const resultRef = useRef<AnalyzeResult | null>(null);
   // последний кадр SVG-вьювера (координаты viewBox) — GL-вьювер продолжает вид с того же места
   const svgViewRef = useRef<{ x: number; y: number; w: number; h: number } | null>(null);
@@ -104,6 +109,7 @@ export function App() {
     setResult(null);
     resultRef.current = null;
     svgViewRef.current = null;
+    svgDirtyRef.current = false;
     setLayers([]);
     setIgnored([]);
     setGeom3d(null);
@@ -166,21 +172,37 @@ export function App() {
     }
   }, []);
 
-  // SVG синхронизирован с галочками в обоих режимах; метрики остаются снимком Apply.
+  // SVG синхронизирован с галочками в SVG-режиме; в активном WebGL-режиме пересчёт SVG
+  // пропускаем (видимость переключается через mesh.visible мгновенно). Экспорт PNG запрашивает
+  // свежий SVG по требованию, а при позднем переходе на SVG-фолбэк догоняем одним пересчётом.
   const reanalyzeForView = (next: LayerEntry[]) => {
     const version = boardVersion.current;
     const token = ++reanalyzeRef.current;
+    svgDirtyRef.current = false;
     getWorker().analyze(mapping(next)).then((res) => {
       if (version !== boardVersion.current || token !== reanalyzeRef.current) return;
       setResult((prev) => (prev ? { ...prev, topSvg: res.topSvg, bottomSvg: res.bottomSvg } : prev)); // только SVG, метрики заморожены
     }).catch((e) => { if (version === boardVersion.current && token === reanalyzeRef.current) setError(e instanceof Error ? e.message : String(e)); });
   };
+  const syncSvgAfterToggle = (next: LayerEntry[]) => {
+    if (!glFailedRef.current && geom3dRef.current !== null) {
+      svgDirtyRef.current = true;
+      return;
+    }
+    reanalyzeForView(next);
+  };
   const onToggleLayer = (name: string, enabled: boolean) => {
-    setLayers((prev) => { const next = prev.map((l) => (l.name === name ? { ...l, enabled } : l)); reanalyzeForView(next); return next; });
+    setLayers((prev) => { const next = prev.map((l) => (l.name === name ? { ...l, enabled } : l)); syncSvgAfterToggle(next); return next; });
   };
   const onAllLayers = (enabled: boolean) => {
-    setLayers((prev) => { const next = prev.map((l) => ({ ...l, enabled })); reanalyzeForView(next); return next; });
+    setLayers((prev) => { const next = prev.map((l) => ({ ...l, enabled })); syncSvgAfterToggle(next); return next; });
   };
+
+  useEffect(() => {
+    if (glFailed && svgDirtyRef.current && phase === 'viewing') {
+      reanalyzeForView(layersRef.current);
+    }
+  }, [glFailed, phase]);
 
   // видимость слоёв 3D по ролям (copperTop/maskTop/silkTop/pasteTop/...Bottom)
   const roleEnabled = useMemo(() => {
@@ -298,6 +320,7 @@ export function App() {
     setResult(null);
     resultRef.current = null;
     svgViewRef.current = null;
+    svgDirtyRef.current = false;
     setLayers([]);
     setGeom3d(null);
     builtSelection.current = null;

@@ -32,11 +32,15 @@ interface GlApi {
   setBg: (c: number) => void;
   setProj: (m: 'persp' | 'ortho') => void;
   setMode: (mode: '2d' | '3d', side: 'top' | 'bottom') => void;
+  setXray: (on: boolean) => void;
+  syncMeasure: () => void;
   zoomBy: (f: number) => void;
   fit: () => void;
   invalidate: () => void;
   setGeometry: (geom: BoardGeom) => void;
 }
+
+interface BoardPoint { bx: number; by: number; wx: number; wz: number; }
 
 // ЕДИНЫЙ WebGL-вьювер (как у JLCPCB): одна сцена из векторной геометрии платы (boardGeom),
 // два режима камеры. 3D — орбита (ЛКМ вращ., колесо зум, ПКМ сдвиг), перспектива/орто.
@@ -57,6 +61,15 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
   enabledRef.current = enabled;
   const modeRef = useRef({ mode, side });
   modeRef.current = { mode, side };
+  const localeRef = useRef(locale);
+  localeRef.current = locale;
+  const onModeRef = useRef(onMode);
+  onModeRef.current = onMode;
+  const onSideRef = useRef(onSide);
+  onSideRef.current = onSide;
+  const coordHudRef = useRef<HTMLDivElement>(null);
+  const measureHudRef = useRef<HTMLDivElement>(null);
+  const measureStateRef = useRef<{ a: BoardPoint | null; b: BoardPoint | null; hover: BoardPoint | null }>({ a: null, b: null, hover: null });
   const initViewRef = useRef(initView2d); // только для ПЕРВОГО входа в 2D (продолжение SVG-вида)
   // сохранённые виды per-режим (переключение 2D↔3D не теряет камеру)
   const cam3d = useRef<{ pos: [number, number, number]; tgt: [number, number, number]; zoom: number } | null>(null);
@@ -69,10 +82,21 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
   const [proj, setProj] = useState<'persp' | 'ortho'>('persp');
   const projRef = useRef(proj);
   projRef.current = proj;
+  const [xray, setXray] = useState(false);
+  const xrayRef = useRef(xray);
+  xrayRef.current = xray;
+  const [measure, setMeasure] = useState(false);
+  const measureRef = useRef(measure);
+  measureRef.current = measure;
 
   useEffect(() => { apiRef.current?.setBg(BG[bg]); }, [bg]);
   useEffect(() => { if (mode === '3d') apiRef.current?.setProj(proj); }, [proj]);
   useEffect(() => { apiRef.current?.setMode(mode, side); }, [mode, side]);
+  useEffect(() => { apiRef.current?.setXray(xray); }, [xray]);
+  useEffect(() => {
+    if (!measure) measureStateRef.current = { a: null, b: null, hover: null };
+    apiRef.current?.syncMeasure();
+  }, [measure, mode, side, locale]);
   // toggle видимости слоёв — мгновенно, без пересборки сцены
   useEffect(() => { builtRef.current?.setVisible(enabled); apiRef.current?.invalidate(); }, [enabled]);
   useEffect(() => { if (geom) apiRef.current?.setGeometry(geom); }, [geom]);
@@ -91,16 +115,17 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
         const initialGeom = geomRef.current;
         if (!initialGeom) return;
 
-        const mmW = initialGeom.mmW || 100;
-        const mmH = initialGeom.mmH || 80;
-        const diag = Math.hypot(mmW, mmH) || 100;
-        const thickness = initialGeom.thickness;
+        let mmW = initialGeom.mmW || 100;
+        let mmH = initialGeom.mmH || 80;
+        let diag = Math.hypot(mmW, mmH) || 100;
+        let thickness = initialGeom.thickness;
 
         let built = assembleBoard(THREE, initialGeom);
         if (cancelled) { built.dispose(); return; }
         builtRef.current = built;
         cleanup = () => { built.dispose(); builtRef.current = null; };
         built.setVisible(enabledRef.current); // начальная видимость
+        built.setXray(xrayRef.current);
 
         let cw = mount.clientWidth || 800, ch = mount.clientHeight || 600;
         const scene = new THREE.Scene();
@@ -137,6 +162,28 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
         // рендер по требованию: кадр рисуется только когда что-то изменилось
         let needs = true;
         const invalidate = () => { needs = true; };
+
+        // === линейка в 2D GL: линия и точки в сцене (двигаются вместе с pan/zoom без дрейфа) ===
+        const measureGroup = new THREE.Group();
+        const linePositions = new Float32Array(6);
+        const lineGeo = new THREE.BufferGeometry();
+        lineGeo.setAttribute('position', new THREE.BufferAttribute(linePositions, 3));
+        const lineMat = new THREE.LineBasicMaterial({ color: 0x38bdf8, depthTest: false, depthWrite: false, transparent: true, opacity: 0.95 });
+        const measureLine = new THREE.Line(lineGeo, lineMat);
+        measureLine.renderOrder = 999;
+        measureLine.frustumCulled = false;
+        const dotGeo = new THREE.CircleGeometry(1, 24);
+        dotGeo.rotateX(-Math.PI / 2);
+        const dotMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, depthTest: false, depthWrite: false, side: THREE.DoubleSide });
+        const dotA = new THREE.Mesh(dotGeo, dotMat);
+        dotA.renderOrder = 1000;
+        dotA.frustumCulled = false;
+        const dotB = new THREE.Mesh(dotGeo, dotMat);
+        dotB.renderOrder = 1000;
+        dotB.frustumCulled = false;
+        measureGroup.add(measureLine, dotA, dotB);
+        measureGroup.visible = false;
+        scene.add(measureGroup);
 
         const FOV = 45, tanHalf = Math.tan(((FOV * Math.PI) / 180) / 2);
         // половина высоты орто-кадра 2D при zoom=1 — плата вписана с полем 5%
@@ -213,6 +260,62 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
           invalidate();
         };
 
+        const updateMeasureDotScale = () => {
+          if (!measureGroup.visible || !(cam as import('three').OrthographicCamera).isOrthographicCamera) return;
+          const o = cam as import('three').OrthographicCamera;
+          const worldPerPx = ((o.top - o.bottom) / (o.zoom || 1)) / Math.max(ch, 1);
+          const r = Math.max(worldPerPx * 5, 1e-4);
+          dotA.scale.set(r, 1, r);
+          dotB.scale.set(r, 1, r);
+        };
+
+        const syncMeasure = () => {
+          const st = measureStateRef.current;
+          const active = curMode === '2d' && measureRef.current;
+          const hud = measureHudRef.current;
+          const unit = translate(localeRef.current, 'viewer.unitMm');
+          if (!active) {
+            measureGroup.visible = false;
+            if (hud) { hud.style.display = 'none'; hud.textContent = ''; }
+            if (curMode !== '2d' && coordHudRef.current) coordHudRef.current.style.opacity = '0';
+            invalidate();
+            return;
+          }
+          const y = (modeRef.current.side === 'top' ? 1 : -1) * (thickness / 2 + 0.5);
+          const end = st.b ?? st.hover;
+          measureGroup.visible = true;
+          if (st.a) {
+            dotA.visible = true;
+            dotA.position.set(st.a.wx, y, st.a.wz);
+          } else dotA.visible = false;
+          if (st.a && end) {
+            dotB.visible = true;
+            dotB.position.set(end.wx, y, end.wz);
+            linePositions[0] = st.a.wx; linePositions[1] = y; linePositions[2] = st.a.wz;
+            linePositions[3] = end.wx; linePositions[4] = y; linePositions[5] = end.wz;
+            (lineGeo.attributes.position as import('three').BufferAttribute).needsUpdate = true;
+            measureLine.visible = true;
+          } else {
+            dotB.visible = false;
+            measureLine.visible = false;
+          }
+          updateMeasureDotScale();
+          if (hud) {
+            hud.style.display = 'block';
+            if (!st.a) {
+              hud.textContent = translate(localeRef.current, 'viewer.measurePickA');
+            } else if (!end) {
+              hud.textContent = translate(localeRef.current, 'viewer.measurePickB');
+            } else {
+              const dx = end.bx - st.a.bx;
+              const dy = end.by - st.a.by;
+              const dist = Math.hypot(dx, dy);
+              hud.textContent = `L: ${dist.toFixed(2)} ${unit}  ΔX: ${dx.toFixed(2)}  ΔY: ${dy.toFixed(2)}`;
+            }
+          }
+          invalidate();
+        };
+
         // переключение режима камеры 2D↔3D / смена стороны в 2D
         const setMode = (m: '2d' | '3d', sd: 'top' | 'bottom') => {
           const aspect = cw / ch;
@@ -230,7 +333,7 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
             next.updateProjectionMatrix();
             swapControls(next); tune3d();
             controls.target.copy(tgt);
-            controls.update(); invalidate();
+            controls.update(); syncMeasure();
             return;
           }
           // 2D: ортокамера строго сверху (низ — снизу, зеркальность вида получается сама собой)
@@ -259,7 +362,7 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
           next.zoom = zoom; next.updateProjectionMatrix();
           swapControls(next); tune2d();
           controls.target.copy(tgt);
-          controls.update(); saveCam(); invalidate();
+          controls.update(); saveCam(); syncMeasure();
         };
 
         const zoomBy = (f: number) => {
@@ -309,14 +412,21 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
 
         apiRef.current = {
           setBg: (c) => { scene.background = new THREE.Color(c); invalidate(); },
-          setProj: swapProj, setMode, zoomBy, fit, invalidate,
+          setProj: swapProj, setMode,
+          setXray: (on) => { built.setXray(on); invalidate(); },
+          syncMeasure, zoomBy, fit, invalidate,
           setGeometry: (next) => {
             try {
               const replacement = assembleBoard(THREE, next);
+              mmW = next.mmW || 100;
+              mmH = next.mmH || 80;
+              diag = Math.hypot(mmW, mmH) || 100;
+              thickness = next.thickness;
               replacement.setVisible(enabledRef.current);
+              replacement.setXray(xrayRef.current);
               scene.remove(built.group); built.dispose();
               built = replacement; builtRef.current = built;
-              scene.add(built.group); invalidate();
+              scene.add(built.group); syncMeasure();
             } catch (e) {
               const message = e instanceof Error ? e.message : String(e);
               if (onError) onError(message);
@@ -326,6 +436,78 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
         };
         setStatus('');
         setStatusMsg('');
+        syncMeasure();
+
+        // === XY координаты под курсором + клик-клик линейка в 2D GL (без React re-render на mousemove) ===
+        const raycaster = new THREE.Raycaster();
+        const boardPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+        const planeHit = new THREE.Vector3();
+        const ndc = new THREE.Vector2();
+        const unprojectToBoard = (clientX: number, clientY: number): BoardPoint | null => {
+          if (curMode !== '2d') return null;
+          const r = renderer.domElement.getBoundingClientRect();
+          if (!r.width || !r.height) return null;
+          ndc.set(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1);
+          raycaster.setFromCamera(ndc, cam);
+          if (!raycaster.ray.intersectPlane(boardPlane, planeHit)) return null;
+          return { wx: planeHit.x, wz: planeHit.z, bx: planeHit.x + mmW / 2, by: -planeHit.z + mmH / 2 };
+        };
+        let downInfo: { x: number; y: number; id: number } | null = null;
+        const onPointerDown = (e: PointerEvent) => {
+          if (e.button !== 0) { downInfo = null; return; }
+          downInfo = { x: e.clientX, y: e.clientY, id: e.pointerId };
+        };
+        const onPointerMove = (e: PointerEvent) => {
+          const hud = coordHudRef.current;
+          if (curMode !== '2d') { if (hud) hud.style.opacity = '0'; return; }
+          const pt = unprojectToBoard(e.clientX, e.clientY);
+          if (!pt) return;
+          if (hud) {
+            const unit = translate(localeRef.current, 'viewer.unitMm');
+            hud.textContent = `X: ${pt.bx.toFixed(2)}  Y: ${pt.by.toFixed(2)} ${unit}`;
+            hud.style.opacity = '1';
+          }
+          if (measureRef.current) {
+            const st = measureStateRef.current;
+            if (st.a && !st.b) { st.hover = pt; syncMeasure(); }
+          }
+        };
+        const onPointerUp = (e: PointerEvent) => {
+          const prev = downInfo;
+          downInfo = null;
+          if (!prev || prev.id !== e.pointerId || !measureRef.current || curMode !== '2d') return;
+          if (Math.hypot(e.clientX - prev.x, e.clientY - prev.y) >= 5) return;
+          const pt = unprojectToBoard(e.clientX, e.clientY);
+          if (!pt) return;
+          const st = measureStateRef.current;
+          if (!st.a || (st.a && st.b)) { st.a = pt; st.b = null; st.hover = pt; }
+          else { st.b = pt; st.hover = null; }
+          syncMeasure();
+        };
+        const onPointerLeave = () => {
+          if (coordHudRef.current) coordHudRef.current.style.opacity = '0';
+          const st = measureStateRef.current;
+          if (measureRef.current && st.a && !st.b && st.hover) { st.hover = null; syncMeasure(); }
+        };
+        const onKeyDown = (e: KeyboardEvent) => {
+          if (e.ctrlKey || e.metaKey || e.altKey) return;
+          const tag = (e.target as HTMLElement | null)?.tagName;
+          if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || (e.target as HTMLElement | null)?.isContentEditable) return;
+          const k = e.key.toLowerCase();
+          if (k === 'f') { e.preventDefault(); fit(); }
+          else if (k === 't') { onSideRef.current('top'); }
+          else if (k === 'b') { onSideRef.current('bottom'); }
+          else if (k === '2') { onModeRef.current('2d'); }
+          else if (k === '3') { onModeRef.current('3d'); }
+          else if (k === 'm' && curMode === '2d') { setMeasure((v) => !v); }
+          else if (k === 'x' && curMode === '3d') { setXray((v) => !v); }
+          else if (e.key === 'Escape' && measureRef.current) { setMeasure(false); }
+        };
+        renderer.domElement.addEventListener('pointerdown', onPointerDown);
+        renderer.domElement.addEventListener('pointermove', onPointerMove);
+        renderer.domElement.addEventListener('pointerup', onPointerUp);
+        renderer.domElement.addEventListener('pointerleave', onPointerLeave);
+        window.addEventListener('keydown', onKeyDown);
 
         let raf = 0;
         const loop = () => {
@@ -333,6 +515,7 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
           const moved = controls.update(); // true пока идёт damping/жест
           if (!needs && !moved) return; // простой → кадр не рисуем (GPU отдыхает)
           needs = false;
+          updateMeasureDotScale();
           head.position.copy(cam.position); // свет всегда со стороны камеры
           headTarget.position.copy(controls.target); headTarget.updateMatrixWorld();
           renderer.render(scene, cam);
@@ -346,6 +529,7 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
             o.top = hh; o.bottom = -hh; o.left = -hh * aspect; o.right = hh * aspect; o.updateProjectionMatrix();
           } else { (cam as import('three').PerspectiveCamera).aspect = aspect; (cam as import('three').PerspectiveCamera).updateProjectionMatrix(); }
           renderer.setSize(cw, ch);
+          updateMeasureDotScale();
           invalidate();
         };
         const ro = new ResizeObserver(onResize); ro.observe(mount);
@@ -353,9 +537,15 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
         cleanup = () => {
           cancelAnimationFrame(raf); ro.disconnect();
           renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
+          renderer.domElement.removeEventListener('pointerdown', onPointerDown);
+          renderer.domElement.removeEventListener('pointermove', onPointerMove);
+          renderer.domElement.removeEventListener('pointerup', onPointerUp);
+          renderer.domElement.removeEventListener('pointerleave', onPointerLeave);
+          window.removeEventListener('keydown', onKeyDown);
           controls.removeEventListener('change', saveCam);
           controls.removeEventListener('change', invalidate);
           controls.dispose();
+          lineGeo.dispose(); lineMat.dispose(); dotGeo.dispose(); dotMat.dispose();
           built.dispose(); builtRef.current = null;
           renderer.dispose(); renderer.domElement.remove(); apiRef.current = null;
         };
@@ -384,7 +574,7 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
           : '';
   return (
     <>
-      <div class="viewer-toolbar">
+      <div class="viewer-toolbar" title={t('viewer.shortcutsTitle')}>
         {mode === '2d' ? (
           <>
             <div class="seg">
@@ -395,6 +585,7 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
             <button title={t('viewer.zoomOut')} onClick={() => apiRef.current?.zoomBy(1 / 1.4)}>−</button>
             <button title={t('viewer.zoomIn')} onClick={() => apiRef.current?.zoomBy(1.4)}>+</button>
             <button title={t('viewer.fit')} onClick={() => apiRef.current?.fit()}>⤢</button>
+            <button class={measure ? 'on' : ''} title={t('viewer.measureTitle')} aria-label={t('viewer.measure')} aria-pressed={measure} onClick={() => setMeasure((v) => !v)}>📏</button>
             <button title={t('viewer.exportPngTitle')} disabled={exporting} onClick={onExport}>{exporting ? t('viewer.exportingPng') : t('viewer.exportPng')}</button>
           </>
         ) : (
@@ -404,6 +595,7 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
               <button class={proj === 'persp' ? 'on' : ''} onClick={() => setProj('persp')}>{t('viewer.persp')}</button>
               <button class={proj === 'ortho' ? 'on' : ''} onClick={() => setProj('ortho')}>{t('viewer.ortho')}</button>
             </div>
+            <button class={xray ? 'on' : ''} title={t('viewer.xrayTitle')} aria-pressed={xray} onClick={() => setXray((v) => !v)}>{t('viewer.xray')}</button>
           </>
         )}
         <div class="seg" title={t('viewer.bgTitle')}>
@@ -413,7 +605,11 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
           <button class={bg === 'black' ? 'on' : ''} onClick={() => setBg('black')}>{t('viewer.bgBlack')}</button>
         </div>
       </div>
-      <div ref={mountRef} class="viewer-gl-stage" />
+      <div ref={mountRef} class={`viewer-gl-stage${mode === '2d' && measure ? ' measuring' : ''}`} />
+      <div class="viewer-hud">
+        <div ref={coordHudRef} class="hud-chip" style="opacity:0" />
+        <div ref={measureHudRef} class="hud-chip hud-measure" style="display:none" />
+      </div>
       {overlay && <div class="overlay-msg viewer-loading"><div class="spinner" /><div>{overlay}</div></div>}
     </>
   );

@@ -94,7 +94,17 @@ export async function analyzeBoard(
 
   // Контур ВСЕГДА в рендере (даже выключенный): он задаёт форму/габариты платы. Иначе при его
   // переключении меняется bbox pcb-stackup (а с ним Y-флип-transform) → плата «скачет» в размере.
-  const forRender = mapping.filter((m) => texts[m.name] != null && (m.enabled || m.type === 'outline'));
+  // Внутренние медные слои pcb-stackup не отображает в topSvg/bottomSvg: при наличии контура или
+  // внешних слоёв пропускаем их в рендере, чтобы не парсить 6–14+ тяжёлых внутренних файлов впустую
+  // (в computeMetrics ниже по-прежнему передаётся полный mapping).
+  const hasOuterOrOutline = mapping.some((m) =>
+    texts[m.name] != null && (m.type === 'outline' || (m.enabled && m.type !== 'unknown' && (m.side === 'top' || m.side === 'bottom')))
+  );
+  const forRender = mapping.filter((m) =>
+    texts[m.name] != null &&
+    (m.enabled || m.type === 'outline') &&
+    !(hasOuterOrOutline && m.type === 'copper' && m.side === 'inner')
+  );
   const renderLayers: RenderLayer[] = forRender.map((m) => ({
     name: m.name,
     text: texts[m.name],

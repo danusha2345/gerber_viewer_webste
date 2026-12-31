@@ -10,6 +10,8 @@ export interface BuiltBoard {
   dispose: () => void;
   /** скрыть/показать слои по ролям (copperTop/maskTop/silkTop/pasteTop/...Bottom) без пересборки */
   setVisible: (enabled: Record<string, boolean>) => void;
+  /** полупрозрачный текстолит (X-Ray) для осмотра отверстий и обратной стороны */
+  setXray: (on: boolean) => void;
   mmW: number;
   mmH: number;
 }
@@ -23,8 +25,9 @@ export function assembleBoard(THREE: THREENS, geom: BoardGeom): BuiltBoard {
   const track = <T extends { dispose: () => void }>(o: T): T => { disposables.push(o); return o; };
   const group = new THREE.Group();
 
+  const fr4Mat = track(new THREE.MeshStandardMaterial({ color: COL.fr4, roughness: 0.85, metalness: 0.05, side: THREE.DoubleSide }));
   const mats: Record<MatKey, import('three').Material> = {
-    fr4: track(new THREE.MeshStandardMaterial({ color: COL.fr4, roughness: 0.85, metalness: 0.05, side: THREE.DoubleSide })),
+    fr4: fr4Mat,
     cu: track(new THREE.MeshStandardMaterial({ color: COL.cu, roughness: 0.55, metalness: 0.45, side: THREE.DoubleSide })),
     cf: track(new THREE.MeshStandardMaterial({ color: COL.cf, roughness: 0.45, metalness: 0.55, side: THREE.DoubleSide })),
     // маска полупрозрачная → медь/дорожки под ней просвечивают; 0.78 — как у pcb-stackup:
@@ -86,5 +89,12 @@ export function assembleBoard(THREE: THREENS, geom: BoardGeom): BuiltBoard {
     });
   };
 
-  return { group, mmW: geom.mmW, mmH: geom.mmH, setVisible, dispose: () => disposables.forEach((d) => d.dispose()) };
+  const setXray = (on: boolean) => {
+    fr4Mat.transparent = on;
+    fr4Mat.opacity = on ? 0.28 : 1;
+    fr4Mat.depthWrite = !on;
+    fr4Mat.needsUpdate = true;
+  };
+
+  return { group, mmW: geom.mmW, mmH: geom.mmH, setVisible, setXray, dispose: () => disposables.forEach((d) => d.dispose()) };
 }

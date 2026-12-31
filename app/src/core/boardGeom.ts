@@ -65,6 +65,120 @@ const CHORD = 0.002; // мм максимального отклонения х�
 const circleSegs = (r: number): number =>
   r > CHORD ? Math.max(16, Math.min(256, Math.ceil(Math.PI / Math.acos(1 - CHORD / r)))) : 16;
 
+// Таблицы (cos, sin) единичной окружности кэшируются по числу сегментов — избегаем
+// повторных Math.cos/Math.sin на тысячах пятаков, отверстий и скруглений дорожек.
+const unitCircleCache = new Map<number, Float64Array>();
+const getUnitCircle = (n: number): Float64Array => {
+  let tbl = unitCircleCache.get(n);
+  if (!tbl) {
+    tbl = new Float64Array(n * 2);
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2;
+      tbl[i * 2] = Math.cos(a);
+      tbl[i * 2 + 1] = Math.sin(a);
+    }
+    unitCircleCache.set(n, tbl);
+  }
+  return tbl;
+};
+
+type BBox = [number, number, number, number];
+const contourBBox = (c: number[]): BBox | null => {
+  if (c.length < 2) return null;
+  let x0 = c[0], y0 = c[1], x1 = c[0], y1 = c[1];
+  for (let i = 2; i < c.length; i += 2) {
+    const x = c[i], y = c[i + 1];
+    if (x < x0) x0 = x; else if (x > x1) x1 = x;
+    if (y < y0) y0 = y; else if (y > y1) y1 = y;
+  }
+  return [x0, y0, x1, y1];
+};
+const contoursBBox = (cs: Contours): BBox | null => {
+  let box: BBox | null = null;
+  for (const c of cs) {
+    const b = contourBBox(c);
+    if (!b) continue;
+    if (!box) box = b;
+    else {
+      if (b[0] < box[0]) box[0] = b[0];
+      if (b[1] < box[1]) box[1] = b[1];
+      if (b[2] > box[2]) box[2] = b[2];
+      if (b[3] > box[3]) box[3] = b[3];
+    }
+  }
+  return box;
+};
+const boxesOverlap = (a: BBox, b: BBox): boolean =>
+  a[0] <= b[2] && a[2] >= b[0] && a[1] <= b[3] && a[3] >= b[1];
+
+// Лёгкая пространственная сетка для отрезков (O(1) поиск пересечений/попаданий).
+// Слишком длинные отрезки (>64 ячеек) идут в large-список — память гарантированно ограничена.
+function makeEdgeGrid(edges: { x0: number; y0: number; x1: number; y1: number }[]) {
+  const cells = new Map<string, number[]>();
+  const large: number[] = [];
+  if (!edges.length) return { cell: 1, cells, large, query: () => [] as number[], hits: () => false };
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const e of edges) {
+    if (e.x0 < minX) minX = e.x0;
+    if (e.y0 < minY) minY = e.y0;
+    if (e.x1 > maxX) maxX = e.x1;
+    if (e.y1 > maxY) maxY = e.y1;
+  }
+  const span = Math.max(maxX - minX, maxY - minY, 1e-3);
+  const cell = Math.max(span / Math.max(16, Math.ceil(Math.sqrt(edges.length))), 1e-3);
+  for (let i = 0; i < edges.length; i++) {
+    const e = edges[i];
+    const cx0 = Math.floor(e.x0 / cell), cx1 = Math.floor(e.x1 / cell);
+    const cy0 = Math.floor(e.y0 / cell), cy1 = Math.floor(e.y1 / cell);
+    if ((cx1 - cx0 + 1) * (cy1 - cy0 + 1) > 64) { large.push(i); continue; }
+    for (let gx = cx0; gx <= cx1; gx++) {
+      for (let gy = cy0; gy <= cy1; gy++) {
+        const k = `${gx},${gy}`;
+        let list = cells.get(k);
+        if (!list) { list = []; cells.set(k, list); }
+        list.push(i);
+      }
+    }
+  }
+  const hits = (x0: number, y0: number, x1: number, y1: number): boolean => {
+    for (const i of large) {
+      const e = edges[i];
+      if (e.x0 <= x1 && e.x1 >= x0 && e.y0 <= y1 && e.y1 >= y0) return true;
+    }
+    const cx0 = Math.floor(x0 / cell), cx1 = Math.floor(x1 / cell);
+    const cy0 = Math.floor(y0 / cell), cy1 = Math.floor(y1 / cell);
+    for (let gx = cx0; gx <= cx1; gx++) {
+      for (let gy = cy0; gy <= cy1; gy++) {
+        const list = cells.get(`${gx},${gy}`);
+        if (!list) continue;
+        for (const i of list) {
+          const e = edges[i];
+          if (e.x0 <= x1 && e.x1 >= x0 && e.y0 <= y1 && e.y1 >= y0) return true;
+        }
+      }
+    }
+    return false;
+  };
+  const query = (x0: number, y0: number, x1: number, y1: number): number[] => {
+    const out: number[] = [];
+    const seen = new Set<number>();
+    for (const i of large) { out.push(i); seen.add(i); }
+    const cx0 = Math.floor(x0 / cell), cx1 = Math.floor(x1 / cell);
+    const cy0 = Math.floor(y0 / cell), cy1 = Math.floor(y1 / cell);
+    for (let gx = cx0; gx <= cx1; gx++) {
+      for (let gy = cy0; gy <= cy1; gy++) {
+        const list = cells.get(`${gx},${gy}`);
+        if (!list) continue;
+        for (const i of list) {
+          if (!seen.has(i)) { seen.add(i); out.push(i); }
+        }
+      }
+    }
+    return out;
+  };
+  return { cell, cells, large, query, hits };
+}
+
 // Plotter хранит sweep отдельно от углов endpoints: у полной окружности endpoints
 // совпадают, но sweep=2π. Направление задаётся dir, сам sweep обычно положительный.
 const arcSweep = (s: Extract<PathSeg, { type: 'arc' }>, a0: number, a1: number): number => {
@@ -95,8 +209,12 @@ export function computeBoardGeom(opts: ComputeOpts): BoardGeom {
   // --- геометрия контуров (плоские [x,y,...] в мм, центрировано) ---
   const circle = (ccx: number, ccy: number, r: number, segs?: number): number[] => {
     const n = segs ?? circleSegs(r);
-    const out: number[] = [];
-    for (let i = 0; i < n; i++) { const a = (i / n) * Math.PI * 2; out.push(ccx + r * Math.cos(a), ccy + r * Math.sin(a)); }
+    const tbl = getUnitCircle(n);
+    const out = new Array<number>(n * 2);
+    for (let i = 0; i < n * 2; i += 2) {
+      out[i] = ccx + r * tbl[i];
+      out[i + 1] = ccy + r * tbl[i + 1];
+    }
     return out;
   };
   const signedArea = (c: number[]): number => {
@@ -270,7 +388,7 @@ export function computeBoardGeom(opts: ComputeOpts): BoardGeom {
       if (ring.length < 6 || Math.abs(signedArea(ring)) < 1e-8) return null;
       rings.push(ring);
     }
-    const crosses = (a: number[], i: number, b: number[], j: number): boolean => {
+    const crossesSeg = (a: number[], i: number, b: number[], j: number): boolean => {
       const ix = (i + 2) % a.length, jx = (j + 2) % b.length;
       const ax = a[i], ay = a[i + 1], bx = a[ix], by = a[ix + 1];
       const cx2 = b[j], cy2 = b[j + 1], dx = b[jx], dy = b[jx + 1];
@@ -284,10 +402,34 @@ export function computeBoardGeom(opts: ComputeOpts): BoardGeom {
       return ((c1 <= eps && c2 >= -eps) || (c2 <= eps && c1 >= -eps)) &&
         ((c3 <= eps && c4 >= -eps) || (c4 <= eps && c3 >= -eps));
     };
-    for (let r = 0; r < rings.length; r++) for (let i = 0; i < rings[r].length; i += 2) {
-      for (let s = r; s < rings.length; s++) for (let j = s === r ? i + 2 : 0; j < rings[s].length; j += 2) {
-        if (s === r && (j === i + 2 || (i === 0 && j === rings[r].length - 2))) continue;
-        if (crosses(rings[r], i, rings[s], j)) return null;
+    // Пространственная сетка вместо O(E²) перебора всех пар рёбер контура
+    const ringSegs: { r: number; i: number; x0: number; y0: number; x1: number; y1: number }[] = [];
+    const crossEps = 1e-8;
+    for (let r = 0; r < rings.length; r++) {
+      const ring = rings[r];
+      for (let i = 0; i < ring.length; i += 2) {
+        const ix = (i + 2) % ring.length;
+        ringSegs.push({
+          r, i,
+          x0: Math.min(ring[i], ring[ix]) - crossEps,
+          y0: Math.min(ring[i + 1], ring[ix + 1]) - crossEps,
+          x1: Math.max(ring[i], ring[ix]) + crossEps,
+          y1: Math.max(ring[i + 1], ring[ix + 1]) + crossEps,
+        });
+      }
+    }
+    const segGrid = makeEdgeGrid(ringSegs);
+    for (let idx = 0; idx < ringSegs.length; idx++) {
+      const a = ringSegs[idx];
+      const candidates = segGrid.query(a.x0, a.y0, a.x1, a.y1);
+      for (const jdx of candidates) {
+        if (jdx <= idx) continue;
+        const b = ringSegs[jdx];
+        if (a.r === b.r) {
+          const rlen = rings[a.r].length;
+          if (b.i === a.i + 2 || (a.i === 0 && b.i === rlen - 2) || (b.i === 0 && a.i === rlen - 2)) continue;
+        }
+        if (crossesSeg(rings[a.r], a.i, rings[b.r], b.i)) return null;
       }
     }
     const inside = (ring: number[], x: number, y: number): boolean => {
@@ -306,8 +448,10 @@ export function computeBoardGeom(opts: ComputeOpts): BoardGeom {
   };
   const outline = outlineRegion();
   const boardRegion: Contours = outline ?? [rectCCW()];
+  const boardBox = contoursBBox(boardRegion);
   const clipToBoard = (region: Contours): Contours => outline ? safeC(() => intersection(region, boardRegion), []) : region;
   const inBoard = (x: number, y: number): boolean => {
+    if (boardBox && (x < boardBox[0] || x > boardBox[2] || y < boardBox[1] || y > boardBox[3])) return false;
     let yes = false;
     for (const c of boardRegion) for (let i = 0, j = c.length - 2; i < c.length; j = i, i += 2) {
       if ((c[i + 1] > y) !== (c[j + 1] > y) &&
@@ -323,6 +467,7 @@ export function computeBoardGeom(opts: ComputeOpts): BoardGeom {
     }
     return out;
   }) : [];
+  const boardEdgeGrid = outline ? makeEdgeGrid(boardEdges) : null;
 
   // --- НАСТОЯЩАЯ булева геометрия слоя через Clipper2 (clip.ts) ---
   // Регион = плоские ориентированные кольца (дырки противоположны внешним) — ровно то,
@@ -349,11 +494,19 @@ export function computeBoardGeom(opts: ComputeOpts): BoardGeom {
     let region: Contours = [];
     let polarity = 'dark';
     let run: number[][] = [];
+    const capSeen = new Set<string>(); // дедупликация общих круглых стыков в пределах одной polarity-группы
+    const addCap = (x: number, y: number, r: number) => {
+      const key = `${Math.round(x * 1e4)},${Math.round(y * 1e4)},${Math.round(r * 1e4)}`;
+      if (capSeen.has(key)) return;
+      capSeen.add(key);
+      run.push(circle(x, y, r));
+    };
     const flush = () => {
       // Fills/strokes нормализованы при добавлении; готовые апертуры уже ориентированы.
       // Принудительный CCW для ВСЕХ колец здесь залил бы внутренние отверстия апертур.
       const polys = run.filter((c) => c.length >= 6);
       run = [];
+      capSeen.clear();
       if (!polys.length) return;
       if (polarity === 'clear') { if (region.length) region = safeC(() => difference(region, polys), region); }
       else { const all = region.concat(polys); region = safeC(() => union(all), all); }
@@ -394,9 +547,9 @@ export function computeBoardGeom(opts: ComputeOpts): BoardGeom {
           // круглые концы/стыки (как круглая апертура Gerber) — иначе на изломах дорожки щели.
           // Routing скругляет и внутренние стыки дуги: иначе паз теряет площадь.
           const [fx, fy] = pts[0], [lx, ly] = pts[pts.length - 1];
-          run.push(circle(fx, fy, hw));
-          run.push(circle(lx, ly, hw));
-          if (routing && s.type === 'arc') for (const [x, y] of pts.slice(1, -1)) run.push(circle(x, y, hw));
+          addCap(fx, fy, hw);
+          addCap(lx, ly, hw);
+          if (routing && s.type === 'arc') for (const [x, y] of pts.slice(1, -1)) addCap(x, y, hw);
         }
       }
     }
@@ -414,6 +567,8 @@ export function computeBoardGeom(opts: ComputeOpts): BoardGeom {
   const routePolys = routeRegion(BARREL_K);
   holePolys.push(...routePolys);
   holeFull.push(...routeRegion(1));
+  const holePolysBoxes = holePolys.map(contourBBox);
+  const holeFullBoxes = holeFull.map(contourBBox);
 
   // треугольный суп слоя: триангуляция контуров (CCW заливки + CW дыры) на высоте z —
   // в wasm (union+ear-clip, быстро); libtess остаётся страховкой на случай отказа
@@ -436,10 +591,24 @@ export function computeBoardGeom(opts: ComputeOpts): BoardGeom {
   const addTwoVariants = (solidRegion: Contours, z: number, mat: MatKey, role: string, clipHoles: Contours = holePolys) => {
     if (!solidRegion.length) return;
     if (!clipHoles.length) { addTess(solidRegion, z, mat, role); return; }
-    const holed = safeC(() => difference(solidRegion, clipHoles), solidRegion);
+    // bbox-префильтр отверстий: отбрасываем дыры вне габаритов региона (особенно выгодно для ENIG)
+    const solidBox = contoursBBox(solidRegion);
+    const clipBoxes = clipHoles === holePolys ? holePolysBoxes
+      : clipHoles === holeFull ? holeFullBoxes
+      : clipHoles.map(contourBBox);
+    let nearHoles: Contours = clipHoles;
+    if (solidBox) {
+      nearHoles = [];
+      for (let i = 0; i < clipHoles.length; i++) {
+        const hb = clipBoxes[i];
+        if (!hb || boxesOverlap(solidBox, hb)) nearHoles.push(clipHoles[i]);
+      }
+      if (!nearHoles.length) { addTess(solidRegion, z, mat, role); return; }
+    }
+    const holed = safeC(() => difference(solidRegion, nearHoles), solidRegion);
     const holedPos = tessPositions(holed, z);
     if (holedPos) parts.push({ role, holed: true, mat, positions: holedPos });
-    const caps = safeC(() => intersection(solidRegion, clipHoles), []);
+    const caps = safeC(() => intersection(solidRegion, nearHoles), []);
     const capsPos = tessPositions(caps, z);
     let solidPos: Float32Array | null = null;
     if (holedPos && capsPos) {
@@ -456,11 +625,11 @@ export function computeBoardGeom(opts: ComputeOpts): BoardGeom {
     const k = layerK(tree);
     const pos: number[] = [];
     const tri = (x1: number, y1: number, x2: number, y2: number, x3: number, y3: number) => {
-      if (outline) {
+      if (outline && boardEdgeGrid) {
         const x0 = Math.min(x1, x2, x3), y0 = Math.min(y1, y2, y3), xmax = Math.max(x1, x2, x3), ymax = Math.max(y1, y2, y3);
         // Большинство треугольников шелка далеко от края: сохраняем быстрый путь без
         // union тысяч дорожек. Только треугольники около границ/вырезов требуют Clipper.
-        if (boardEdges.some((e) => e.x0 <= xmax && e.x1 >= x0 && e.y0 <= ymax && e.y1 >= y0)) {
+        if (boardEdgeGrid.hits(x0, y0, xmax, ymax)) {
           const contours = clipToBoard([ccw([x1, y1, x2, y2, x3, y3])]);
           const flat = tessellate(contours);
           for (let i = 0; i < flat.length; i += 2) pos.push(flat[i], flat[i + 1], z);
@@ -476,10 +645,11 @@ export function computeBoardGeom(opts: ComputeOpts): BoardGeom {
       if (fanSeen.has(key)) return;
       fanSeen.add(key);
       const n = circleSegs(r);
-      let px = fcx + r, py = fcy;
+      const tbl = getUnitCircle(n);
+      let px = fcx + r * tbl[0], py = fcy + r * tbl[1];
       for (let i = 1; i <= n; i++) {
-        const a = (i / n) * Math.PI * 2;
-        const nx2 = fcx + r * Math.cos(a), ny2 = fcy + r * Math.sin(a);
+        const ti = (i % n) * 2;
+        const nx2 = fcx + r * tbl[ti], ny2 = fcy + r * tbl[ti + 1];
         tri(fcx, fcy, px, py, nx2, ny2);
         px = nx2; py = ny2;
       }
@@ -557,15 +727,32 @@ export function computeBoardGeom(opts: ComputeOpts): BoardGeom {
       // обрезает их по outline, внутренним вырезам и пересекающимся сверлениям;
       // новые границы самого outline не получают медный борт.
       const cutBoard = safeC(() => difference(boardRegion, holePolys), boardRegion);
-      const onRouteEdge = (x: number, y: number): boolean => routePolys.some((c) => {
+      const routeSegs: { x1: number; y1: number; dx: number; dy: number; len: number; x0: number; y0: number; x2: number; y2: number }[] = [];
+      for (const c of routePolys) {
         for (let i = 0; i < c.length; i += 2) {
-          const j = (i + 2) % c.length, dx = c[j] - c[i], dy = c[j + 1] - c[i + 1];
-          const len = Math.hypot(dx, dy), dot = (x - c[i]) * dx + (y - c[i + 1]) * dy;
-          if (len > 0 && dot >= -1e-5 * len && dot <= len * len + 1e-5 * len &&
-              Math.abs((x - c[i]) * dy - (y - c[i + 1]) * dx) <= 1e-5 * len) return true;
+          const j = (i + 2) % c.length;
+          const x1 = c[i], y1 = c[i + 1], dx = c[j] - x1, dy = c[j + 1] - y1;
+          const len = Math.hypot(dx, dy);
+          if (len <= 0) continue;
+          const pad = 1e-4; // >= 1e-5 * len для мелких сегментов
+          routeSegs.push({
+            x1, y1, dx, dy, len,
+            x0: Math.min(x1, c[j]) - pad, y0: Math.min(y1, c[j + 1]) - pad,
+            x2: Math.max(x1, c[j]) + pad, y2: Math.max(y1, c[j + 1]) + pad,
+          });
+        }
+      }
+      const routeGrid = makeEdgeGrid(routeSegs.map((s) => ({ x0: s.x0, y0: s.y0, x1: s.x2, y1: s.y2 })));
+      const onRouteEdge = (x: number, y: number): boolean => {
+        const candidates = routeGrid.query(x, y, x, y);
+        for (const i of candidates) {
+          const s = routeSegs[i];
+          const dot = (x - s.x1) * s.dx + (y - s.y1) * s.dy;
+          if (dot >= -1e-5 * s.len && dot <= s.len * s.len + 1e-5 * s.len &&
+              Math.abs((x - s.x1) * s.dy - (y - s.y1) * s.dx) <= 1e-5 * s.len) return true;
         }
         return false;
-      });
+      };
       const walls: number[] = [], hz = T / 2 * 1.06;
       for (const c of cutBoard) for (let i = 0; i < c.length; i += 2) {
         const j = (i + 2) % c.length, x1 = c[i], y1 = c[i + 1], x2 = c[j], y2 = c[j + 1];

@@ -63,7 +63,7 @@ export function DropZone({ onFile }: { onFile: (f: File) => void }) {
         <div class="row small muted" style="margin-top:10px;justify-content:center;flex-wrap:wrap">
           <span>примеры (dev):</span>
           {SAMPLES.map((s) => (
-            <button class="small" style="padding:3px 8px" onClick={(e) => { e.stopPropagation(); loadSample(s); }}>
+            <button key={s} class="small" style="padding:3px 8px" onClick={(e) => { e.stopPropagation(); loadSample(s); }}>
               {s.replace('.zip', '')}
             </button>
           ))}

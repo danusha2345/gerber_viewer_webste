@@ -4,11 +4,26 @@
 const DEFAULT_DPI = 1200;
 const MAX_SIDE = 8000; // потолок стороны (пиксели) — чтобы не падать на крупных платах
 
-export async function exportSvgToPng(svg: string, filename: string, dpi = DEFAULT_DPI): Promise<void> {
-  const m = svg.match(/viewBox="([-\d.\s,]+)"/);
+export interface PngDimensions {
+  wmm: number;
+  hmm: number;
+  pw: number;
+  ph: number;
+  effDpi: number;
+}
+
+export function computePngDimensions(svg: string, dpi = DEFAULT_DPI, units?: 'mm' | 'in'): PngDimensions {
+  const m = svg.match(/viewBox=["']([-\d.\s,]+)["']/);
   const vb = m ? m[1].split(/[\s,]+/).map(Number) : [0, 0, 100000, 80000];
-  const wmm = (vb[2] || 100000) / 1000; // pcb-stackup рисует в 1000× мм
-  const hmm = (vb[3] || 80000) / 1000;
+  let resolvedUnits: 'mm' | 'in' = units ?? 'mm';
+  if (!units) {
+    const svgTag = svg.match(/<svg\b[^>]*>/i)?.[0] ?? '';
+    const um = svgTag.match(/(?:^|\s)width\s*=\s*["']\s*[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?\s*(in|mm)\s*["']/i);
+    if (um) resolvedUnits = um[1].toLowerCase() === 'in' ? 'in' : 'mm';
+  }
+  const unitScale = resolvedUnits === 'in' ? 25.4 : 1;
+  const wmm = ((vb[2] || 100000) / 1000) * unitScale; // pcb-stackup рисует в 1000× единиц платы
+  const hmm = ((vb[3] || 80000) / 1000) * unitScale;
 
   let pxPerMm = dpi / 25.4;
   let pw = Math.round(wmm * pxPerMm);
@@ -16,6 +31,12 @@ export async function exportSvgToPng(svg: string, filename: string, dpi = DEFAUL
   const k = Math.min(1, MAX_SIDE / Math.max(pw, ph, 1)); // ужать, если упёрлись в потолок
   if (k < 1) { pw = Math.round(pw * k); ph = Math.round(ph * k); pxPerMm *= k; }
   const effDpi = pxPerMm * 25.4;
+
+  return { wmm, hmm, pw, ph, effDpi };
+}
+
+export async function exportSvgToPng(svg: string, filename: string, dpi = DEFAULT_DPI, units?: 'mm' | 'in'): Promise<void> {
+  const { pw, ph, effDpi } = computePngDimensions(svg, dpi, units);
 
   const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
   try {

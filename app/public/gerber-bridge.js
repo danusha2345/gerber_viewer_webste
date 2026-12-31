@@ -93,9 +93,20 @@
   function init(cfg) {
     cfg = cfg || {};
     var origin = cfg.viewerOrigin || null;
+    if (!origin) {
+      console.warn('[GerberBridge] viewerOrigin не задан — сообщения принимаются от любого origin');
+    }
+    var iframeCfg = cfg.iframe || null;
+    if (typeof iframeCfg === 'string' && !document.querySelector(iframeCfg)) {
+      console.warn('[GerberBridge] iframe не найден:', iframeCfg);
+    }
 
     window.addEventListener('message', function (ev) {
       if (origin && ev.origin !== origin) return;       // принимаем сообщения только от своего вьювера
+      if (iframeCfg) {
+        var iframeEl = (typeof iframeCfg === 'string') ? document.querySelector(iframeCfg) : iframeCfg;
+        if (!iframeEl || ev.source !== iframeEl.contentWindow) return;
+      }
       var d = ev.data;
       if (!d || typeof d !== 'object' || !d.type) return;
 

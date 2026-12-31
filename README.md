@@ -95,6 +95,14 @@ python3 tools/deploy-demo.py --revision <полный-SHA-родительско
 Vhost: `/etc/apache2/sites-available/gbview{,-le-ssl}.conf`. Сертификат — `certbot --apache -d gbview.danik2files.ru`
 (авто-продление). DNS A `gbview.danik2files.ru`→188.243.241.74 (reg.ru). НЕ на сервере 5.8.18.133 — там `:443` занят VPN.
 
+### GitHub Pages
+
+Workflow [`.github/workflows/pages.yml`](.github/workflows/pages.yml) собирает и публикует `app/dist`
+на GitHub Pages при push в `master` (или ручном запуске `workflow_dispatch`): выполняет `npm ci`,
+`npm run typecheck`, `npm test` и `npm run build` в `app/`.
+Для включения откройте в репозитории **Settings → Pages → Build and deployment → Source: GitHub Actions**.
+Благодаря `base: './'` в Vite относительные пути работают на адресе `https://<owner>.github.io/<repo>/`.
+
 ## Архитектура (`app/src/`)
 
 - **Vite + Preact + TS.** Вся тяжёлая работа — в Web Worker (`core/pcb.worker.ts`): распаковка zip,

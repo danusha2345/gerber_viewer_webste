@@ -141,9 +141,11 @@ async function doBuild3d(p: Build3DParams, id: number): Promise<{ result: BoardG
   onProgress('3D: сверловка выбранных файлов…');
   const [drill, routes] = await Promise.all([drillForMapping(FILES, mapping), routesForMapping(FILES, mapping)]);
   const holes = drill.positions;
-  // тексты ВСЕХ слоёв по типу/стороне (без учёта видимости) — toggle потом только скрывает меши
+  // тексты ВСЕХ слоёв по типу/стороне (без учёта видимости) — toggle потом только скрывает меши;
+  // при дубликатах предпочитаем включённый слой
   const find = (type: LayerType, side: LayerSide) =>
-    mapping.find((m) => m.type === type && m.side === side && FILES[m.name] != null)?.name;
+    mapping.find((m) => m.enabled && m.type === type && m.side === side && FILES[m.name] != null)?.name
+    ?? mapping.find((m) => m.type === type && m.side === side && FILES[m.name] != null)?.name;
   const text = (name: string | undefined): string | undefined => (name != null ? FILES[name] : undefined);
   const sideTexts = (side: LayerSide): SideTexts => ({
     copper: text(find('copper', side)),
@@ -153,7 +155,10 @@ async function doBuild3d(p: Build3DParams, id: number): Promise<{ result: BoardG
   });
   const texts: BoardTexts = {
     top: sideTexts('top'), bottom: sideTexts('bottom'),
-    outline: text(mapping.find((m) => m.type === 'outline' && FILES[m.name] != null)?.name),
+    outline: text(
+      mapping.find((m) => m.enabled && m.type === 'outline' && FILES[m.name] != null)?.name
+      ?? mapping.find((m) => m.type === 'outline' && FILES[m.name] != null)?.name
+    ),
   };
 
   const boardK = units === 'in' ? 25.4 : 1;
@@ -175,7 +180,10 @@ async function doBuild3d(p: Build3DParams, id: number): Promise<{ result: BoardG
   const outline = texts.outline != null ? await plotLayer(texts.outline, 'gerber', true).catch(() => null) : null;
   const common: GeomCommon = { holes, routes, viewBox, units, thickness, outline };
   const geom = await buildParallel(texts, common, clipReady, onProgress)
-    .catch(() => buildLocal(texts, common, clipReady, onProgress));
+    .catch((e) => {
+      console.warn('pcb.worker: buildParallel failed, falling back to buildLocal', e);
+      return buildLocal(texts, common, clipReady, onProgress);
+    });
   // Хэш и нормали строятся вне UI; кэш и transfer содержат уже компактные буферы.
   for (const part of geom.parts) {
     const indexed = indexGeometry(part.positions);

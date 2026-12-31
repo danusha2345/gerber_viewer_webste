@@ -152,7 +152,7 @@ export function App() {
       if (!sd) continue;
       const role = l.type === 'copper' ? 'copper' + sd : l.type === 'soldermask' ? 'mask' + sd
         : l.type === 'silkscreen' ? 'silk' + sd : l.type === 'solderpaste' ? 'paste' + sd : null;
-      if (role) m[role] = l.enabled;
+      if (role) m[role] = (m[role] ?? false) || l.enabled;
     }
     return m;
   }, [layers]);
@@ -222,7 +222,7 @@ export function App() {
       const res = await getWorker().analyze(mapping(layersRef.current));
       if (version !== boardVersion.current) return;
       const svg = side === 'top' ? res.topSvg : res.bottomSvg;
-      await exportSvgToPng(svg, `${fileName.replace(/\.zip$/i, '')}-${side}.png`);
+      await exportSvgToPng(svg, `${fileName.replace(/\.zip$/i, '')}-${side}.png`, undefined, res.units);
     } catch (e) {
       if (version === boardVersion.current) setError(String(e));
     } finally {

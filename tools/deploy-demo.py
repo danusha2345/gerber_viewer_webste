@@ -79,12 +79,12 @@ def main():
     tracked = set(subprocess.check_output(['git', 'ls-tree', '-r', '--name-only', '-z',
                                          args.revision, '--', 'app/public'], cwd=ROOT).decode().split('\0'))
     for p in (ROOT / 'app/public').rglob('*'):
-        if p.is_file() and str(p.relative_to(ROOT)) not in tracked:
+        if p.is_file() and p.relative_to(ROOT).as_posix() not in tracked:
             copied = dist / p.relative_to(ROOT / 'app/public')
             if copied.is_file(): copied.unlink()
     now = datetime.now(timezone.utc)
     job = now.strftime('%Y%m%dT%H%M%SZ') + '-' + args.revision[:12]
-    hashes = {str(p.relative_to(dist)): hashlib.sha256(p.read_bytes()).hexdigest()
+    hashes = {p.relative_to(dist).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
               for p in sorted(dist.rglob('*')) if p.is_file() and p.name != 'build-info.json'}
     info = {'source_commit': args.revision, 'built_at_utc': now.isoformat(), 'files_sha256': hashes}
     (dist / 'build-info.json').write_text(json.dumps(info, indent=2) + '\n')

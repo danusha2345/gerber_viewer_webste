@@ -59,7 +59,11 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
   const cam2d = useRef<{ tgt: [number, number, number]; zoom: number } | null>(null);
   const [status, setStatus] = useState('Построение 3D…');
   const [bg, setBg] = useState<keyof typeof BG>('graphite');
+  const bgRef = useRef(bg);
+  bgRef.current = bg;
   const [proj, setProj] = useState<'persp' | 'ortho'>('persp');
+  const projRef = useRef(proj);
+  projRef.current = proj;
 
   useEffect(() => { apiRef.current?.setBg(BG[bg]); }, [bg]);
   useEffect(() => { if (mode === '3d') apiRef.current?.setProj(proj); }, [proj]);
@@ -95,7 +99,7 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
 
         let cw = mount.clientWidth || 800, ch = mount.clientHeight || 600;
         const scene = new THREE.Scene();
-        scene.background = new THREE.Color(BG[bg]);
+        scene.background = new THREE.Color(BG[bgRef.current]);
         scene.add(built.group);
         // свет «от глаз» (headlight): следует за камерой → одинаковое освещение при вращении,
         // без «бегающего» блеска. Плюс яркий ambient, чтобы плата не была тёмной.
@@ -107,7 +111,17 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
 
         // logarithmicDepthBuffer убирает z-fighting между близкими плоскими слоями (мерцание)
         const renderer = new THREE.WebGLRenderer({ antialias: true, logarithmicDepthBuffer: true });
+        const onContextLost = (ev: Event) => {
+          ev.preventDefault();
+          if (!cancelled) {
+            const message = 'WebGL context lost';
+            if (onError) onError(message);
+            else setStatus('Ошибка 3D: ' + message);
+          }
+        };
+        renderer.domElement.addEventListener('webglcontextlost', onContextLost);
         cleanup = () => {
+          renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
           built.dispose(); builtRef.current = null;
           renderer.dispose(); renderer.domElement.remove(); apiRef.current = null;
         };
@@ -175,16 +189,19 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
           controls.addEventListener('change', invalidate);
         };
 
+        const makeOrtho3d = (pos: import('three').Vector3, target: import('three').Vector3, aspect: number) => {
+          const hh = Math.max(pos.distanceTo(target) * tanHalf, 0.01);
+          return new THREE.OrthographicCamera(-hh * aspect, hh * aspect, hh, -hh, -diag * 40, diag * 40);
+        };
+
         // перспектива/орто в 3D-режиме (сохранением точки взгляда)
         const swapProj = (m: 'persp' | 'ortho') => {
           if (curMode !== '3d') return;
           const pos = cam.position.clone(), target = controls.target.clone();
-          const dist = pos.distanceTo(target), aspect = cw / ch;
-          let next: typeof cam;
-          if (m === 'ortho') {
-            const hh = dist * tanHalf;
-            next = new THREE.OrthographicCamera(-hh * aspect, hh * aspect, hh, -hh, -diag * 40, diag * 40);
-          } else next = new THREE.PerspectiveCamera(FOV, aspect, 0.05, diag * 40);
+          const aspect = cw / ch;
+          const next: typeof cam = m === 'ortho'
+            ? makeOrtho3d(pos, target, aspect)
+            : new THREE.PerspectiveCamera(FOV, aspect, 0.05, diag * 40);
           next.position.copy(pos); next.updateProjectionMatrix();
           swapControls(next); tune3d();
           controls.target.copy(target); controls.update();
@@ -197,14 +214,17 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
           if (m === '3d') {
             if (curMode === '3d') return;
             curMode = '3d';
-            const next = new THREE.PerspectiveCamera(FOV, aspect, 0.05, diag * 40);
+            const pos = cam3d.current ? new THREE.Vector3(...cam3d.current.pos) : new THREE.Vector3(...fit3dPosition());
+            const tgt = cam3d.current ? new THREE.Vector3(...cam3d.current.tgt) : new THREE.Vector3(0, 0, 0);
+            const next: typeof cam = projRef.current === 'ortho'
+              ? makeOrtho3d(pos, tgt, aspect)
+              : new THREE.PerspectiveCamera(FOV, aspect, 0.05, diag * 40);
             // по умолчанию — вид СВЕРХУ (почти как 2D), лёгкий наклон ~10° чтобы читался объём
-            if (cam3d.current) { next.position.set(...cam3d.current.pos); next.zoom = cam3d.current.zoom; }
-            else next.position.set(...fit3dPosition());
+            next.position.copy(pos);
+            if (cam3d.current) next.zoom = cam3d.current.zoom;
             next.updateProjectionMatrix();
             swapControls(next); tune3d();
-            if (cam3d.current) controls.target.set(...cam3d.current.tgt);
-            setProj('persp');
+            controls.target.copy(tgt);
             controls.update(); invalidate();
             return;
           }
@@ -264,11 +284,23 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
         tune3d();
         // стартовый режим — какой запрошен снаружи
         if (modeRef.current.mode === '2d') setMode('2d', modeRef.current.side);
-        else if (cam3d.current) {
-          cam.position.set(...cam3d.current.pos);
-          controls.target.set(...cam3d.current.tgt);
-          cam.zoom = cam3d.current.zoom; cam.updateProjectionMatrix(); controls.update();
-        } else { cam.position.set(...fit3dPosition()); controls.update(); }
+        else {
+          const pos = cam3d.current ? new THREE.Vector3(...cam3d.current.pos) : new THREE.Vector3(...fit3dPosition());
+          const tgt = cam3d.current ? new THREE.Vector3(...cam3d.current.tgt) : new THREE.Vector3(0, 0, 0);
+          if (projRef.current === 'ortho') {
+            const next = makeOrtho3d(pos, tgt, cw / ch);
+            next.position.copy(pos);
+            if (cam3d.current) next.zoom = cam3d.current.zoom;
+            next.updateProjectionMatrix();
+            swapControls(next); tune3d();
+            controls.target.copy(tgt); controls.update();
+          } else {
+            cam.position.copy(pos);
+            controls.target.copy(tgt);
+            if (cam3d.current) cam.zoom = cam3d.current.zoom;
+            cam.updateProjectionMatrix(); controls.update();
+          }
+        }
 
         apiRef.current = {
           setBg: (c) => { scene.background = new THREE.Color(c); invalidate(); },
@@ -314,6 +346,7 @@ export function ViewerGL({ geom, progress, enabled, mode, side, initView2d, onMo
 
         cleanup = () => {
           cancelAnimationFrame(raf); ro.disconnect();
+          renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
           controls.removeEventListener('change', saveCam);
           controls.removeEventListener('change', invalidate);
           controls.dispose();

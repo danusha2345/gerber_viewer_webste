@@ -17,7 +17,8 @@
     "test:drill-selection": "node test/drill-selection.test.js",
     "test:geometry": "node test/geometry.test.js",
     "test:bridge": "node test/bridge.test.js",
-    "test": "npm run test:drill && npm run test:drill-selection && npm run test:geometry && npm run test:build-board && npm run test:bridge && npm run test:worker && npm run test:metrics",
+    "test:export-png": "node test/export-png.test.js",
+    "test": "npm run test:drill && npm run test:drill-selection && npm run test:geometry && npm run test:build-board && npm run test:bridge && npm run test:export-png && npm run test:worker && npm run test:metrics",
     "test:worker": "node test/worker.test.js",
     "test:build-board": "node test/build-board.test.js"
   },

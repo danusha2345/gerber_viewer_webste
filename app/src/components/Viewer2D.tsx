@@ -104,10 +104,17 @@ export function Viewer2D({ topSvg, bottomSvg, side, viewBox, onSide, onExport, e
     stage.innerHTML = '';
     const box = document.createElement('div');
     box.style.width = '100%'; box.style.height = '100%'; box.style.willChange = 'transform';
-    box.innerHTML = svgText || '';
+    let svg: SVGSVGElement | null = null;
+    if (svgText) {
+      const doc = new DOMParser().parseFromString(svgText, 'image/svg+xml');
+      const parsed = !doc.querySelector('parsererror') ? doc.documentElement : null;
+      if (parsed && parsed.localName.toLowerCase() === 'svg') {
+        svg = document.importNode(parsed, true) as unknown as SVGSVGElement;
+        box.appendChild(svg);
+      }
+    }
     stage.appendChild(box);
     boxRef.current = box;
-    const svg = box.querySelector('svg') as SVGSVGElement | null;
     svgRef.current = svg;
     committed.current = null;
     if (!svg) return;
@@ -218,7 +225,6 @@ export function Viewer2D({ topSvg, bottomSvg, side, viewBox, onSide, onExport, e
         onPointerMove={onMove}
         onPointerUp={onUp}
         onPointerCancel={onUp}
-        onPointerLeave={onUp}
       />
     </>
   );

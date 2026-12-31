@@ -13,15 +13,15 @@ type Rec = { key: string; t: number; geom: BoardGeom };
 
 let dbPromise: Promise<IDBDatabase> | null = null;
 const openDb = (): Promise<IDBDatabase> => {
-  dbPromise ??= new Promise((resolve, reject) => {
+  dbPromise ??= new Promise<IDBDatabase>((resolve, reject) => {
     const req = indexedDB.open(DB, 1);
     req.onupgradeneeded = () => {
       const st = req.result.createObjectStore(STORE, { keyPath: 'key' });
       st.createIndex('t', 't'); // для очистки старых без чтения тяжёлых значений
     };
     req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-  });
+    req.onerror = () => { dbPromise = null; reject(req.error); };
+  }).catch((err) => { dbPromise = null; throw err; });
   return dbPromise;
 };
 

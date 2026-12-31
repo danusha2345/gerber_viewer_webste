@@ -63,17 +63,25 @@ const isAbort = (e: unknown): boolean =>
 // пообъектного маршалинга (миллионы точек на тяжёлых платах)
 function toPaths(m: ClipModule, contours: Contours): PathsD {
   const ps = new m.PathsD();
-  for (const c of contours) {
-    const n = c.length >> 1;
-    if (n < 3) continue;
-    const arr = new Float64Array(n * 3);
-    for (let i = 0; i < n; i++) { arr[i * 3] = c[i * 2]; arr[i * 3 + 1] = c[i * 2 + 1]; }
-    const p = new m.PathD();
-    p.assign(arr);
-    ps.push_back(p); // push_back копирует — временный wrapper освобождаем
-    p.delete();
+  try {
+    for (const c of contours) {
+      const n = c.length >> 1;
+      if (n < 3) continue;
+      const arr = new Float64Array(n * 3);
+      for (let i = 0; i < n; i++) { arr[i * 3] = c[i * 2]; arr[i * 3 + 1] = c[i * 2 + 1]; }
+      const p = new m.PathD();
+      try {
+        p.assign(arr);
+        ps.push_back(p); // push_back копирует — временный wrapper освобождаем
+      } finally {
+        p.delete();
+      }
+    }
+    return ps;
+  } catch (e) {
+    ps.delete();
+    throw e;
   }
-  return ps;
 }
 
 function fromPaths(paths: PathsD): Contours {
@@ -81,14 +89,17 @@ function fromPaths(paths: PathsD): Contours {
   const np = paths.size();
   for (let i = 0; i < np; i++) {
     const p = paths.get(i); // копия — удаляем после чтения
-    const v = p.view();
-    const n = v.length / 3;
-    if (n >= 3) {
-      const c = new Array<number>(n * 2);
-      for (let j = 0; j < n; j++) { c[j * 2] = v[j * 3]; c[j * 2 + 1] = v[j * 3 + 1]; }
-      out.push(c);
+    try {
+      const v = p.view();
+      const n = v.length / 3;
+      if (n >= 3) {
+        const c = new Array<number>(n * 2);
+        for (let j = 0; j < n; j++) { c[j * 2] = v[j * 3]; c[j * 2 + 1] = v[j * 3 + 1]; }
+        out.push(c);
+      }
+    } finally {
+      p.delete();
     }
-    p.delete();
   }
   return out;
 }
@@ -106,12 +117,17 @@ export function union(subject: Contours, eps = 0): Contours {
   if (!subject.length) return [];
   const m = mod();
   return guardM(() => {
-    const s = toPaths(m, subject);
-    let r = m.UnionSelfD(s, m.FillRule.NonZero, PRECISION);
-    if (eps > 0) { const sim = m.SimplifyPathsD(r, eps, true); r.delete(); r = sim; }
-    const out = fromPaths(r);
-    s.delete(); r.delete();
-    return out;
+    let s: PathsD | null = null;
+    let r: PathsD | null = null;
+    try {
+      s = toPaths(m, subject);
+      r = m.UnionSelfD(s, m.FillRule.NonZero, PRECISION);
+      if (eps > 0) { const sim = m.SimplifyPathsD(r, eps, true); r.delete(); r = sim; }
+      return fromPaths(r);
+    } finally {
+      r?.delete();
+      s?.delete();
+    }
   });
 }
 
@@ -120,11 +136,19 @@ export function difference(subject: Contours, clip: Contours): Contours {
   if (!clip.length) return subject;
   const m = mod();
   return guardM(() => {
-    const s = toPaths(m, subject), c = toPaths(m, clip);
-    const r = m.DifferenceD(s, c, m.FillRule.NonZero, PRECISION);
-    const out = fromPaths(r);
-    s.delete(); c.delete(); r.delete();
-    return out;
+    let s: PathsD | null = null;
+    let c: PathsD | null = null;
+    let r: PathsD | null = null;
+    try {
+      s = toPaths(m, subject);
+      c = toPaths(m, clip);
+      r = m.DifferenceD(s, c, m.FillRule.NonZero, PRECISION);
+      return fromPaths(r);
+    } finally {
+      r?.delete();
+      c?.delete();
+      s?.delete();
+    }
   });
 }
 
@@ -132,11 +156,19 @@ export function intersection(subject: Contours, clip: Contours): Contours {
   if (!subject.length || !clip.length) return [];
   const m = mod();
   return guardM(() => {
-    const s = toPaths(m, subject), c = toPaths(m, clip);
-    const r = m.IntersectD(s, c, m.FillRule.NonZero, PRECISION);
-    const out = fromPaths(r);
-    s.delete(); c.delete(); r.delete();
-    return out;
+    let s: PathsD | null = null;
+    let c: PathsD | null = null;
+    let r: PathsD | null = null;
+    try {
+      s = toPaths(m, subject);
+      c = toPaths(m, clip);
+      r = m.IntersectD(s, c, m.FillRule.NonZero, PRECISION);
+      return fromPaths(r);
+    } finally {
+      r?.delete();
+      c?.delete();
+      s?.delete();
+    }
   });
 }
 
@@ -159,50 +191,66 @@ export function triangulate(contours: Contours): number[] | null {
   let regionArea = 0;
   let hasHoles = false;
   try {
-    const s = toPaths(m, contours);
-    const paths = m.UnionSelfD(s, m.FillRule.NonZero, PRECISION);
-    s.delete();
-    // площадь региона (дыры со знаком минус) — эталон для проверки триангуляции
-    const np = paths.size();
-    for (let i = 0; i < np; i++) {
-      const p = paths.get(i);
-      const v = p.view();
-      const n = v.length / 3;
-      let acc = 0;
-      for (let j = 0; j < n; j++) { const jj = (j + 1) % n; acc += v[j * 3] * v[jj * 3 + 1] - v[jj * 3] * v[j * 3 + 1]; }
-      regionArea += acc / 2;
-      if (acc < 0) hasHoles = true;
-      p.delete();
+    let s: PathsD | null = null;
+    let paths: PathsD | null = null;
+    try {
+      s = toPaths(m, contours);
+      paths = m.UnionSelfD(s, m.FillRule.NonZero, PRECISION);
+      s.delete();
+      s = null;
+      // площадь региона (дыры со знаком минус) — эталон для проверки триангуляции
+      const np = paths.size();
+      for (let i = 0; i < np; i++) {
+        const p = paths.get(i);
+        try {
+          const v = p.view();
+          const n = v.length / 3;
+          let acc = 0;
+          for (let j = 0; j < n; j++) { const jj = (j + 1) % n; acc += v[j * 3] * v[jj * 3 + 1] - v[jj * 3] * v[j * 3 + 1]; }
+          regionArea += acc / 2;
+          if (acc < 0) hasHoles = true;
+        } finally {
+          p.delete();
+        }
+      }
+      if (hasHoles) return null;
+      tr = m.TriangulateD(paths, PRECISION, false);
+    } finally {
+      paths?.delete();
+      s?.delete();
     }
-    if (hasHoles) { paths.delete(); return null; }
-    tr = m.TriangulateD(paths, PRECISION, false);
-    paths.delete();
   } catch (e) {
     if (isAbort(e)) deadT = true; // инстанс триангулятора мёртв до следующего initClip()
     console.warn('clip.triangulate: сбой wasm-триангуляции, фолбэк libtess', e);
     return null;
   }
   const sol = tr.solution;
-  if (tr.result !== m.TriangulateResult.Success) {
-    sol.delete();
-    return null; // напр. PathsIntersect — молча уходим на libtess
-  }
-  const nt = sol.size();
-  const out = new Array<number>(nt * 6);
+  let out: number[];
   let o = 0;
   let triArea = 0;
-  for (let i = 0; i < nt; i++) {
-    const p = sol.get(i); // копия — удаляем после чтения
-    const v = p.view(); // (x,y,z)×3
-    if (v.length >= 9) {
-      out[o] = v[0]; out[o + 1] = v[1]; out[o + 2] = v[3];
-      out[o + 3] = v[4]; out[o + 4] = v[6]; out[o + 5] = v[7];
-      triArea += Math.abs((v[3] - v[0]) * (v[7] - v[1]) - (v[6] - v[0]) * (v[4] - v[1])) / 2;
-      o += 6;
+  try {
+    if (tr.result !== m.TriangulateResult.Success) {
+      return null; // напр. PathsIntersect — молча уходим на libtess
     }
-    p.delete();
+    const nt = sol.size();
+    out = new Array<number>(nt * 6);
+    for (let i = 0; i < nt; i++) {
+      const p = sol.get(i); // копия — удаляем после чтения
+      try {
+        const v = p.view(); // (x,y,z)×3
+        if (v.length >= 9) {
+          out[o] = v[0]; out[o + 1] = v[1]; out[o + 2] = v[3];
+          out[o + 3] = v[4]; out[o + 4] = v[6]; out[o + 5] = v[7];
+          triArea += Math.abs((v[3] - v[0]) * (v[7] - v[1]) - (v[6] - v[0]) * (v[4] - v[1])) / 2;
+          o += 6;
+        }
+      } finally {
+        p.delete();
+      }
+    }
+  } finally {
+    sol.delete();
   }
-  sol.delete();
   const want = Math.abs(regionArea);
   if (Math.abs(triArea - want) > Math.max(1e-6, want * 1e-3)) {
     console.warn(`clip.triangulate: триангулятор потерял дыры (S=${triArea.toFixed(2)} вместо ${want.toFixed(2)}) — фолбэк libtess`);

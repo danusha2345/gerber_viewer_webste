@@ -79,7 +79,9 @@ export async function parseDrillFile(content: string): Promise<DrillInfo> {
     if (o.type === 'set' && o.prop === 'tool') currentTool = String(o.value);
     if (o.type === 'tool') {
       const params = o.tool?.params;
-      tools[o.code as string] = Array.isArray(params) ? params[0] * k : undefined;
+      tools[o.code as string] = Array.isArray(params) && typeof params[0] === 'number' && Number.isFinite(params[0])
+        ? params[0] * k
+        : undefined;
       currentTool = o.code as string; // выбор инструмента часто совпадает с определением
     }
     if (o.type === 'op') {

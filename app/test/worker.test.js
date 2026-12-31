@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const dir = await mkdtemp(path.join(tmpdir(), 'gv-worker-'));
 class FakeWorker {
@@ -17,7 +18,7 @@ const savedWorker = globalThis.Worker;
 globalThis.Worker = FakeWorker;
 try {
   const outfile = path.join(dir, 'worker.cjs');
-  await build({ entryPoints: [new URL('../src/core/workerClient.ts', import.meta.url).pathname],
+  await build({ entryPoints: [fileURLToPath(new URL('../src/core/workerClient.ts', import.meta.url))],
     bundle: true, platform: 'node', format: 'cjs', outfile, logLevel: 'silent',
     define: { 'import.meta.url': JSON.stringify(import.meta.url) },
   });

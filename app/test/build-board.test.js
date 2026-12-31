@@ -2,7 +2,7 @@
 // или переключение слоёв; точность задаётся исходным Float32, без merge tolerance.
 import assert from 'node:assert/strict';
 import { build } from 'esbuild';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -10,7 +10,9 @@ import { fileURLToPath } from 'node:url';
 import * as THREE from 'three';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const outfile = path.join(mkdtempSync(path.join(tmpdir(), 'gv-build-board-')), 'core.cjs');
+const tmpDir = mkdtempSync(path.join(tmpdir(), 'gv-build-board-'));
+const outfile = path.join(tmpDir, 'core.cjs');
+try {
 await build({ stdin: { contents: `export { assembleBoard } from './buildBoard';
 export { indexGeometry } from './indexGeometry';`, resolveDir: path.join(here, '../src/core'), loader: 'ts' }, bundle: true,
   platform: 'node', format: 'cjs', outfile, logLevel: 'silent' });
@@ -164,3 +166,6 @@ for (const cells of [255, 256]) {
   large.dispose();
 }
 console.log('✓ Uint32 индексы при 65536 и более точках, primitive restart не поглощает последний индекс');
+} finally {
+  rmSync(tmpDir, { recursive: true, force: true });
+}

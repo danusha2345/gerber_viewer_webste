@@ -16,8 +16,9 @@ export function computeMetrics(
 ): MetricsResult {
   const enabled = layers.filter((l) => l.enabled);
   const copper = enabled.filter((l) => l.type === 'copper');
-  const hasOutline = enabled.some((l) => l.type === 'outline');
-  const drillFiles = layers.filter((l) => l.cls === 'drill');
+  // Контур всегда участвует в рендере (analyzeBoard: m.enabled || m.type === 'outline').
+  const hasOutline = layers.some((l) => l.type === 'outline');
+  const drillFiles = enabled.filter((l) => l.type === 'drill');
   const unknown = layers.filter((l) => l.cls === 'gerber' && l.type === 'unknown');
 
   // габариты из pcb-stackup viewBox (истинный контур; ÷1000, дюймы→мм)

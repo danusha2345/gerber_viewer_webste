@@ -4,7 +4,7 @@
 // реальные — смоук: анализ не падает, габариты вычислены, SVG не пустой.
 // Запуск: npm run test:metrics
 import { build } from 'esbuild';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -16,7 +16,10 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const dataDir = path.join(here, '../../test-data');
 
 // --- бандл ядра (CJS: у @sctg/* динамические require) ---
-const outfile = path.join(mkdtempSync(path.join(tmpdir(), 'gv-core-')), 'core.cjs');
+const tmpDir = mkdtempSync(path.join(tmpdir(), 'gv-core-'));
+const outfile = path.join(tmpDir, 'core.cjs');
+let failures = 0;
+try {
 await build({
   stdin: {
     contents: `export { classifyFiles, analyzeBoard } from './analysis';`,
@@ -51,7 +54,6 @@ async function runZip(zipPath) {
   return { ...res, layersDetected: layers.length, ignored };
 }
 
-let failures = 0;
 const check = (label, cond, detail) => {
   if (cond) console.log(`  ✓ ${label}`);
   else { failures++; console.error(`  ✗ ${label}${detail ? ` — ${detail}` : ''}`); }
@@ -118,4 +120,7 @@ for (const name of real) {
 }
 
 console.log(failures ? `\nПРОВАЛ: ${failures} ошибок` : '\nOK: все проверки пройдены');
+} finally {
+  rmSync(tmpDir, { recursive: true, force: true });
+}
 process.exit(failures ? 1 : 0);

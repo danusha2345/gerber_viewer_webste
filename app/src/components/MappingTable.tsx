@@ -37,11 +37,11 @@ export function MappingTable({ layers, onChange, onApply, busy }: Props) {
             </div>
             <select class="map-type" aria-label={`Тип слоя ${l.name}`} value={l.type} disabled={busy || l.cls === 'drill'}
               onChange={(e) => update(l.name, { type: (e.target as HTMLSelectElement).value as LayerType })}>
-              {LAYER_TYPES.map((t) => <option value={t}>{TYPE_LABEL[t]}</option>)}
+              {LAYER_TYPES.map((t) => <option key={t} value={t}>{TYPE_LABEL[t]}</option>)}
             </select>
             <select class="map-side" aria-label={`Сторона слоя ${l.name}`} value={l.side ?? 'all'} disabled={busy || l.cls === 'drill'}
               onChange={(e) => update(l.name, { side: (e.target as HTMLSelectElement).value as LayerSide })}>
-              {LAYER_SIDES.map((s) => <option value={s}>{SIDE_LABEL[s]}</option>)}
+              {LAYER_SIDES.map((s) => <option key={s} value={s}>{SIDE_LABEL[s]}</option>)}
             </select>
             <span class="ord">
               {l.type === 'copper' && l.side === 'inner' && (

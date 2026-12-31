@@ -31,14 +31,35 @@ let cachedOrigin: string | null = null;
 const parentOrigin = (): string => {
   if (cachedOrigin) return cachedOrigin;
   const p = new URLSearchParams(location.search).get('parentOrigin');
-  if (p) return (cachedOrigin = p);
-  try { if (document.referrer) return (cachedOrigin = new URL(document.referrer).origin); } catch { /* noop */ }
+  if (p) {
+    try {
+      const u = new URL(p);
+      if (u.protocol === 'http:' || u.protocol === 'https:') {
+        return (cachedOrigin = u.origin);
+      }
+      console.warn('[bridge] неверный протокол parentOrigin, игнорируем:', p);
+    } catch {
+      console.warn('[bridge] некорректный parentOrigin, игнорируем:', p);
+    }
+  }
+  try {
+    if (document.referrer) {
+      const ref = new URL(document.referrer);
+      if (ref.protocol === 'http:' || ref.protocol === 'https:') return (cachedOrigin = ref.origin);
+    }
+  } catch { /* noop */ }
+  console.warn('[bridge] parentOrigin не задан и document.referrer недоступен — fallback на "*"');
   return (cachedOrigin = '*');
 };
 
 const send = (msg: Record<string, unknown>): void => {
   if (!inIframe()) { console.log('[bridge] standalone (нет родителя):', msg); return; }
-  try { window.parent.postMessage(msg, parentOrigin()); }
+  const targetOrigin = parentOrigin();
+  if (targetOrigin === '*' && msg.type === 'gerber-viewer:quote' && msg.file != null) {
+    console.warn('[bridge] не отправляем File на origin "*" — укажите ?parentOrigin=');
+    msg = { ...msg, file: null };
+  }
+  try { window.parent.postMessage(msg, targetOrigin); }
   catch (e) { console.warn('[bridge] postMessage не удался:', e); }
 };
 

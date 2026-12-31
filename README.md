@@ -1,6 +1,6 @@
 # Gerber Viewer
 
-Лёгкий браузерный просмотрщик Gerber/Excellon (2D/3D) с анализом метрик и встраиванием в WordPress через iframe.
+Лёгкий браузерный просмотрщик Gerber/Excellon (2D/3D) с анализом метрик и встраиванием на любой сайт через `<iframe>`.
 Работает **100% локально** — архивы плат не покидают компьютер пользователя.
 
 - **Онлайн-демо:** [danusha2345.github.io/gerber_viewer_webste](https://danusha2345.github.io/gerber_viewer_webste/)
@@ -13,7 +13,7 @@
 - **3D-модели и CPL** — загрузка `.glb/.gltf`, `.wrl`, `.stl`, `.obj` и `.step/.stp` (ленивый `occt-import-js` WASM), а также Pick-and-Place (`.pos`/`.csv`/`.mnt`/`.mnb`) из KiCad, Altium, EasyEDA и Eagle (`InstancedMesh`, верх + низ одновременно, переключатель `[ 3D Детали | ▾ ]`).
 - **Автоопределение и метрики** — content-sniffing + Gerber X2, габариты по контуру, слои меди, мин. сверло, число отверстий, раздельное включение сверловки и фрезерованных пазов.
 - **Экспорт и локализация** — **PNG 1200 DPI** (с `pHYs`-чанком), интерфейс **RU / EN / 中文**, адаптация под мобильные экраны.
-- **WordPress-интеграция** — `postMessage`-мост для передачи метрик в калькулятор и `.zip` в Contact Form 7 (см. [`wordpress/ИНТЕГРАЦИЯ.md`](wordpress/ИНТЕГРАЦИЯ.md)).
+- **Встраивание на любой сайт** — `<iframe>` и готовый `postMessage`-мост `gerber-bridge.js` для передачи метрик в калькулятор и `.zip` в форму заказа (демо: `/demo.html`).
 
 ## Встроенные демо
 
@@ -45,5 +45,5 @@ npm run build       # прод-сборка в app/dist (base: './')
 
 - `app/src/core/` — Web Worker (`pcb.worker.ts`), парсинг и автодетект (`detect.ts`, `parse.ts`, `analysis.ts`, `metrics.ts`), 3D-геометрия (`boardGeom.ts`, `clip.ts`, `buildBoard.ts`, `geomCache.ts`), 3D-модели и CPL (`models3d.ts`, `cpl.ts`, `step.worker.ts`), PNG-экспорт (`exportPng.ts`), i18n (`i18n.ts`), iframe-мост (`bridge.ts`).
 - `app/src/components/` — `DropZone`, `MappingTable`, `LayerPanel`, `MetricsPanel`, `ViewerGL`, `Viewer2D`.
-- `wordpress/` — `gerber-bridge.js`, демо воронки и инструкция по встраиванию.
+- `wordpress/` — `gerber-bridge.js`, демо-страница и пример встраивания (подходит для любого сайта).
 - `test-data/` — реальные и синтетические тестовые архивы (см. [`test-data/README.md`](test-data/README.md)).

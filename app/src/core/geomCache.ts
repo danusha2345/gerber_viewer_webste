@@ -7,7 +7,7 @@ import type { BoardGeom } from './boardGeom';
 const DB = 'gv-geom-cache';
 const STORE = 'geom';
 const KEEP = 4; // записей: тяжёлая плата — десятки МБ, диск не раздуваем
-const ALGO_VERSION = 7; // Routing-пазы в текстолите, меди и маске; старые результаты без пазов не подходят
+const ALGO_VERSION = 8; // Паста под маской/шелком (z=0.028 вместо 0.062); старый кэш не подходит
 
 type Rec = { key: string; t: number; geom: BoardGeom };
 

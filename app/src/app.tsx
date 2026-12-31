@@ -4,6 +4,7 @@ import { PcbWorker } from './core/workerClient';
 import { postMetrics, postQuote, postReady, postReset } from './core/bridge';
 import { exportSvgToPng } from './core/exportPng';
 import { DEFAULT_MASK_COLOR } from './core/buildBoard';
+import { sortLayersStackup } from './core/layerMeta';
 import {
   getLocale, LOCALE_LABEL, LOCALES, setLocale as persistLocale,
   translate, translateProgress, type Locale,
@@ -134,15 +135,17 @@ export function App() {
       if (version !== boardVersion.current) return;
       const res = await getWorker().unzip(buf, (msg) => { if (version === boardVersion.current) setProgress(msg); });
       if (version !== boardVersion.current) return;
-      const ls: LayerEntry[] = res.layers.map((l, i) => ({
-        name: l.name,
-        detection: l.detection,
-        cls: l.cls,
-        type: l.detection.type,
-        side: l.detection.side,
-        enabled: true,
-        order: i,
-      }));
+      const ls: LayerEntry[] = sortLayersStackup(
+        res.layers.map((l, i) => ({
+          name: l.name,
+          detection: l.detection,
+          cls: l.cls,
+          type: l.detection.type,
+          side: l.detection.side,
+          enabled: true,
+          order: i,
+        })),
+      ).map((l, i) => ({ ...l, order: i }));
       setLayers(ls);
       setIgnored(res.ignored);
       setExtras(res.extras ?? null);

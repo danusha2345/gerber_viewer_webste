@@ -1,6 +1,6 @@
 import { useState } from 'preact/hooks';
 import type { LayerEntry } from '../core/types';
-import { getSideLabel, getTypeLabel, TYPE_COLOR } from '../core/layerMeta';
+import { getSideLabel, getTypeLabel, sortLayersStackup, TYPE_COLOR } from '../core/layerMeta';
 import { MASK_PRESETS } from '../core/buildBoard';
 import { translate, type Locale, type TranslationKey } from '../core/i18n';
 
@@ -34,7 +34,9 @@ export function LayerPanel({ layers, onToggle, onAll, maskColor, onMaskColor, lo
       </div>
       <div class="layer-list">
         {GROUPS.map((g) => {
-          const items = layers.filter((l) => l.type !== 'drill' || g.key === 'drill').filter(g.match);
+          const items = sortLayersStackup(
+            layers.filter((l) => l.type !== 'drill' || g.key === 'drill').filter(g.match),
+          );
           if (!items.length) return null;
           return (
             <div key={g.key}>

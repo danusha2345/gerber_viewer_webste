@@ -36,3 +36,50 @@ export const getTypeLabel = (type: LayerType, locale: Locale): string =>
 
 export const getSideLabel = (side: LayerSide | string | null | undefined, locale: Locale): string =>
   translateLayerSide(side, locale);
+
+const TOP_TYPE_RANK: Partial<Record<LayerType, number>> = {
+  silkscreen: 0,
+  soldermask: 1,
+  solderpaste: 2,
+  copper: 3,
+};
+const BOTTOM_TYPE_RANK: Partial<Record<LayerType, number>> = {
+  copper: 0,
+  solderpaste: 1,
+  soldermask: 2,
+  silkscreen: 3,
+};
+const OTHER_TYPE_RANK: Partial<Record<LayerType, number>> = {
+  outline: 0,
+  drawing: 1,
+  unknown: 2,
+};
+
+function stackupGroupRank(l: { type: LayerType; side: LayerSide }): number {
+  if (l.type === 'drill') return 3;
+  if (l.side === 'top') return 0;
+  if (l.side === 'inner') return 1;
+  if (l.side === 'bottom') return 2;
+  return 4;
+}
+
+function stackupTypeRank(l: { type: LayerType; side: LayerSide }): number {
+  if (l.type === 'drill') return 0;
+  if (l.side === 'top') return TOP_TYPE_RANK[l.type] ?? 4;
+  if (l.side === 'bottom') return BOTTOM_TYPE_RANK[l.type] ?? 4;
+  if (l.side === 'inner') return 0;
+  return OTHER_TYPE_RANK[l.type] ?? 3;
+}
+
+/** Сортировка слоёв в физическом порядке стека платы:
+ *  Верх (шёлк → маска → паста → медь), Внутренние (natural sort),
+ *  Низ (медь → паста → маска → шёлк), Сверловка, Прочее (контур → чертёж → unknown). */
+export function sortLayersStackup<T extends { name: string; type: LayerType; side: LayerSide }>(layers: T[]): T[] {
+  return [...layers].sort((a, b) => {
+    const ga = stackupGroupRank(a), gb = stackupGroupRank(b);
+    if (ga !== gb) return ga - gb;
+    const ta = stackupTypeRank(a), tb = stackupTypeRank(b);
+    if (ta !== tb) return ta - tb;
+    return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+  });
+}

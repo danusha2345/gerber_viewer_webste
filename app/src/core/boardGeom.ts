@@ -805,7 +805,8 @@ export function computeBoardGeom(opts: ComputeOpts): BoardGeom {
       const sp = strokePositions(silk, z(0.05));
       if (sp) parts.push({ role: 'silk' + sd, mat: 'silk', positions: sp });
     }
-    if (paste) addTess(clipToBoard(layerRegion(paste, false)), z(0.062), 'paste', 'paste' + sd);
+    // Паста лежит внутри окон маски прямо поверх ENIG/меди (между 0.022 и маской 0.034).
+    if (paste) addTess(clipToBoard(layerRegion(paste, false)), z(0.028), 'paste', 'paste' + sd);
   };
 
   let cuOut: Contours | undefined;

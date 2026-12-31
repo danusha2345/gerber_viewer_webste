@@ -33,7 +33,7 @@ interface Props {
   onLoadExtraText?: (path: string) => Promise<string>;
 }
 
-const BG: Record<string, number> = { graphite: 0x0e1726, white: 0xf2f4f8, gray: 0x808691, black: 0x000000 };
+const BG: Record<string, number> = { graphite: 0x0b0e12, white: 0xf2f4f8, gray: 0x808691, black: 0x000000 };
 
 interface GlApi {
   setBg: (c: number) => void;
@@ -280,11 +280,11 @@ export function ViewerGL({
         if (!onLoadExtraText || !extras?.cpl.length) { setModelLoading(false); setModelProgress(''); return; }
         const THREE = threeRef.current;
         if (!THREE || !modelsRootRef.current) { setModelLoading(false); setModelProgress(''); return; }
-        const texts = await Promise.all(extras.cpl.map((c) => onLoadExtraText(c.path)));
+        const texts = await Promise.all(extras.cpl.map((c) => onLoadExtraText(c.path).then((txt) => ({ name: c.name, txt }))));
         if (reqId !== modelReqIdRef.current) return;
-        const { buildCplGroup, parseCpl } = await import('../core/cpl');
+        const { buildCplGroup, dedupeCpl, parseCpl } = await import('../core/cpl');
         if (reqId !== modelReqIdRef.current) return;
-        const items = texts.flatMap((txt) => parseCpl(txt));
+        const items = dedupeCpl(texts.flatMap(({ name, txt }) => parseCpl(txt, { filename: name })));
         if (!items.length) throw new Error('No CPL components found');
         const built = buildCplGroup(THREE, items, getBoardInfo(), { flipY: false });
         const loaded: LoadedModel3D = {
@@ -323,7 +323,7 @@ export function ViewerGL({
     const dot = file.name.lastIndexOf('.');
     const ext = dot >= 0 ? file.name.slice(dot + 1).toLowerCase() : '';
     setSelectedExtraPath('');
-    if (ext === 'pos' || ext === 'csv' || ext === 'txt') {
+    if (ext === 'pos' || ext === 'csv' || ext === 'txt' || ext === 'mnt' || ext === 'mnb' || ext === 'pnp' || ext === 'pik') {
       const text = await file.text();
       await loadModelFromInput({ name: file.name, ext, text });
     } else {
@@ -978,7 +978,7 @@ export function ViewerGL({
             )}
             <button type="button" class="small" title={t('models.addFileTitle')} disabled={modelLoading}
               onClick={() => fileInputRef.current?.click()}>{t('models.addFile')}</button>
-            <input ref={fileInputRef} type="file" accept=".glb,.gltf,.wrl,.stl,.obj,.step,.stp,.pos,.csv"
+            <input ref={fileInputRef} type="file" accept=".glb,.gltf,.wrl,.stl,.obj,.step,.stp,.pos,.csv,.mnt,.mnb,.pnp,.pik"
               style="display:none" onChange={(e) => {
                 const inp = e.target as HTMLInputElement;
                 void onPickLocalModel(inp.files?.[0]);

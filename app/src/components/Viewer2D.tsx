@@ -21,7 +21,7 @@ interface Props {
 interface View { x: number; y: number; w: number; h: number; }
 
 const BG2D: Record<string, string> = {
-  graphite: 'radial-gradient(circle at 30% 20%, #16223c, #0e1726)',
+  graphite: 'radial-gradient(circle at 30% 20%, #141b24, #0b0e12)',
   white: '#f2f4f8',
   gray: '#808691',
   black: '#000000',

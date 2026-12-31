@@ -50,15 +50,16 @@ const BINARY_EXT_RE = /\.(png|jpe?g|gif|bmp|webp|ico|pdf|zip|7z|tar|gz|step|stp|
 const MODEL_EXT_RE = /\.(glb|gltf|wrl|stl|obj|step|stp)$/i;
 const MODEL_AUX_EXT_RE = /\.(mtl|bin|png|jpe?g|webp)$/i;
 const CPL_NAME_RE = /(?:pos|cpl|pick|pnp|centroid|placement)/i;
-const CPL_EXT_RE = /\.(pos|csv|txt)$/i;
+const CPL_EXT_RE = /\.(pos|csv|txt|mnt|mnb|pnp|pik)$/i;
+const EAGLE_MOUNT_EXT_RE = /\.(mnt|mnb)$/i;
 const MAX_ENTRY_BYTES = 50 * 1024 * 1024; // защита от OOM при распаковке гигантских бинарных вложений
 const MAX_EXTRA_BYTES = 25 * 1024 * 1024;
 const MAX_EXTRA_TEXT_BYTES = 10 * 1024 * 1024;
 
 function looksLikeCplHeader(head: string): boolean {
-  const hasRef = /\b(?:ref|refdes|designator)\b/i.test(head);
-  const hasX = /\b(?:posx|pos[_\s-]?x|mid[_\s-]?x|center[_\s-]?x)\b/i.test(head);
-  const hasY = /\b(?:posy|pos[_\s-]?y|mid[_\s-]?y|center[_\s-]?y)\b/i.test(head);
+  const hasRef = /\b(?:ref|refdes|designator)\b/i.test(head) || /位号/.test(head);
+  const hasX = /\b(?:posx|pos[_\s-]?x|mid[_\s-]?x|center[_\s-]?x)\b/i.test(head) || /中心\s*x/i.test(head);
+  const hasY = /\b(?:posy|pos[_\s-]?y|mid[_\s-]?y|center[_\s-]?y)\b/i.test(head) || /中心\s*y/i.test(head);
   return hasRef && hasX && hasY;
 }
 
@@ -107,7 +108,7 @@ async function doUnzip(buffer: ArrayBuffer, id: number): Promise<UnzipResult> {
     const text = await entry.async('string');
     entries.push({ path, text });
     const base = path.split('/').pop() || path;
-    if (CPL_EXT_RE.test(base) && (CPL_NAME_RE.test(base) || looksLikeCplHeader(text.slice(0, 1024)))) {
+    if (CPL_EXT_RE.test(base) && (EAGLE_MOUNT_EXT_RE.test(base) || CPL_NAME_RE.test(base) || looksLikeCplHeader(text.slice(0, 1024)))) {
       EXTRA_ENTRIES.set(path, entry);
       extraCpl.push({ path, name: base, size: size || text.length });
     }

@@ -73,8 +73,21 @@ function splitRow(line: string, delim: Delim): string[] {
   return delim === 'ws' ? splitWsLine(line) : splitCsvLine(line, delim);
 }
 
+function extractHeaderUnit(h: string): number | null {
+  const m = h.match(/[[(]\s*(mm|mil|mils|in|inch|inches|cm|um|µm)\s*[\])]\s*$/i);
+  if (!m) return null;
+  const u = m[1].toLowerCase();
+  if (u === 'mil' || u === 'mils') return 0.0254;
+  if (u === 'in' || u === 'inch' || u === 'inches') return 25.4;
+  if (u === 'cm') return 10;
+  if (u === 'um' || u === 'µm') return 0.001;
+  return 1;
+}
+
 function normHeader(h: string): string {
-  return h.toLowerCase().replace(/[^a-z0-9]/g, '');
+  // Снимаем суффиксы единиц измерения: "Mid X(mm)" -> "Mid X", "Center-X [mil]" -> "Center-X"
+  const stripped = h.replace(/[[(]\s*(?:mm|mil|mils|in|inch|inches|cm|um|µm|deg|°)\s*[\])]\s*$/i, '');
+  return stripped.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]/g, '');
 }
 
 function detectDelim(line: string): Delim {
@@ -105,7 +118,7 @@ function parseLengthMm(raw: string | undefined, defaultScale = 1): number {
 
 function parseSide(raw: string | undefined): 'top' | 'bottom' {
   const s = (raw ?? '').trim().toLowerCase();
-  if (s === 'bottom' || s === 'bot' || s === 'b' || s === 'back' || s === 'solder' || s === 'bottomlayer') {
+  if (s === 'bottom' || s === 'bot' || s === 'b' || s === 'back' || s === 'solder' || s === 'bottomlayer' || s === '底层' || s === '背面') {
     return 'bottom';
   }
   return 'top';
@@ -119,26 +132,76 @@ interface ColMap {
   y: number;
   rot: number;
   side: number;
+  xScale: number | null;
+  yScale: number | null;
 }
 
 function matchColumns(headers: string[]): ColMap | null {
   const norm = headers.map(normHeader);
   const find = (names: string[]) => norm.findIndex((h) => names.includes(h));
-  const ref = find(['ref', 'refdes', 'designator', 'part', 'component']);
-  const x = find(['posx', 'midx', 'centerx', 'x', 'coordx', 'locationx', 'refx']);
-  const y = find(['posy', 'midy', 'centery', 'y', 'coordy', 'locationy', 'refy']);
+  const ref = find(['ref', 'refdes', 'designator', 'part', 'component', '位号', '元件位号', '编号']);
+  const x = find(['posx', 'midx', 'centerx', 'x', 'coordx', 'locationx', 'refx', '中心x', 'x坐标']);
+  const y = find(['posy', 'midy', 'centery', 'y', 'coordy', 'locationy', 'refy', '中心y', 'y坐标']);
   if (ref < 0 || x < 0 || y < 0) return null;
-  const val = find(['val', 'value', 'comment', 'description']);
-  const pkg = find(['package', 'footprint', 'pattern', 'pkg', 'shape']);
-  const rot = find(['rot', 'rotation', 'angle', 'orient', 'orientation']);
-  const side = find(['side', 'layer', 'tb', 'face', 'boardside']);
-  return { ref, val, pkg, x, y, rot, side };
+  const val = find(['val', 'value', 'comment', 'description', '参数', '值', '元件值', '评论']);
+  const pkg = find(['package', 'footprint', 'pattern', 'pkg', 'shape', '封装', '封装名称']);
+  const rot = find(['rot', 'rotation', 'angle', 'orient', 'orientation', '旋转', '角度', '旋转角度']);
+  const side = find(['side', 'layer', 'tb', 'face', 'boardside', '层', '面', '贴片面', '图层']);
+  return {
+    ref, val, pkg, x, y, rot, side,
+    xScale: extractHeaderUnit(headers[x] ?? ''),
+    yScale: extractHeaderUnit(headers[y] ?? ''),
+  };
 }
 
-/** Разбор Pick-and-Place / CPL файлов (KiCad .pos/.csv, JLCPCB CPL, Altium CSV). */
-export function parseCpl(text: string): CplComponent[] {
+function parseEagleMount(lines: string[], side: 'top' | 'bottom', unitHint: number): CplComponent[] {
+  // Eagle / Fusion .mnt (top) / .mnb (bottom): Ref X Y Rot Val Pkg
+  const items: CplComponent[] = [];
+  for (const line of lines) {
+    const raw = line.trim();
+    if (!raw || raw.startsWith('#') || raw.startsWith('//')) continue;
+    const row = splitWsLine(raw);
+    if (row.length < 4) continue;
+    const xMm = parseLengthMm(row[1], unitHint);
+    const yMm = parseLengthMm(row[2], unitHint);
+    const rotNum = Number(row[3].replace(/[^\d.eE+-]/g, ''));
+    if (!Number.isFinite(xMm) || !Number.isFinite(yMm) || !Number.isFinite(rotNum)) continue;
+    items.push({
+      ref: row[0],
+      val: row[4] ?? '',
+      pkg: row[5] ?? '',
+      xMm,
+      yMm,
+      rotDeg: rotNum,
+      side,
+    });
+  }
+  return items;
+}
+
+/** Удалить дубликаты при объединении нескольких CPL-файлов (ключ: ref + side). */
+export function dedupeCpl(items: CplComponent[]): CplComponent[] {
+  const seen = new Map<string, number>();
+  const out: CplComponent[] = [];
+  for (const it of items) {
+    const key = `${it.ref.trim().toUpperCase()}\0${it.side}`;
+    const prevIdx = seen.get(key);
+    if (prevIdx == null) {
+      seen.set(key, out.length);
+      out.push(it);
+    } else if (!out[prevIdx].pkg && it.pkg) {
+      out[prevIdx] = it;
+    }
+  }
+  return out;
+}
+
+/** Разбор Pick-and-Place / CPL файлов (KiCad .pos/.csv, JLCPCB CPL, Altium CSV, EasyEDA, Eagle .mnt/.mnb). */
+export function parseCpl(text: string, opts?: { filename?: string }): CplComponent[] {
   const clean = text.replace(/^\uFEFF/, '');
   const lines = clean.split(/\r?\n/);
+  const fname = (opts?.filename ?? '').toLowerCase();
+  const defaultSide: 'top' | 'bottom' = /(?:bottom|bot|\.mnb$)/i.test(fname) ? 'bottom' : 'top';
   let unitHint = 1;
   let headerIdx = -1;
   let delim: Delim = ',';
@@ -165,8 +228,13 @@ export function parseCpl(text: string): CplComponent[] {
     }
   }
 
-  // Fallback для KiCad .pos без заголовка
-  if (!cols) return [];
+  // Fallback для Eagle / Fusion .mnt (top) и .mnb (bottom) без заголовка
+  if (!cols) {
+    if (/\.(mnt|mnb)$/.test(fname)) {
+      return parseEagleMount(lines, fname.endsWith('.mnb') ? 'bottom' : 'top', unitHint);
+    }
+    return [];
+  }
 
   const items: CplComponent[] = [];
   for (let i = headerIdx + 1; i < lines.length; i++) {
@@ -176,8 +244,8 @@ export function parseCpl(text: string): CplComponent[] {
     if (row.length <= Math.max(cols.ref, cols.x, cols.y)) continue;
     const ref = row[cols.ref] ?? '';
     if (!ref) continue;
-    const xMm = parseLengthMm(row[cols.x], unitHint);
-    const yMm = parseLengthMm(row[cols.y], unitHint);
+    const xMm = parseLengthMm(row[cols.x], cols.xScale ?? unitHint);
+    const yMm = parseLengthMm(row[cols.y], cols.yScale ?? unitHint);
     if (!Number.isFinite(xMm) || !Number.isFinite(yMm)) continue;
     const rotRaw = cols.rot >= 0 ? row[cols.rot] : undefined;
     const rotNum = rotRaw ? Number(rotRaw.replace(/[^\d.eE+-]/g, '')) : 0;
@@ -188,7 +256,7 @@ export function parseCpl(text: string): CplComponent[] {
       xMm,
       yMm,
       rotDeg: Number.isFinite(rotNum) ? rotNum : 0,
-      side: cols.side >= 0 ? parseSide(row[cols.side]) : 'top',
+      side: cols.side >= 0 ? parseSide(row[cols.side]) : defaultSide,
     });
   }
   return items;

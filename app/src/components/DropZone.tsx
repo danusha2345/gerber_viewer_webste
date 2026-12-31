@@ -62,7 +62,7 @@ export function DropZone({ onFile, locale }: { onFile: (f: File) => void; locale
         onClick={() => inputRef.current?.click()}
         role="button"
       >
-        <div class="ico">📂</div>
+        <img src="./favicon.svg" class="dz-emblem" alt="" />
         <div class="big">{t('dropzone.title')}</div>
         <div class="muted small">{t('dropzone.subtitle')}</div>
         <input

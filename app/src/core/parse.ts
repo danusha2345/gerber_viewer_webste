@@ -89,6 +89,8 @@ export async function parseDrillFile(content: string): Promise<DrillInfo> {
       if (o.coord?.x != null) lastX = (incremental ? lastX : 0) + o.coord.x * k;
       if (o.coord?.y != null) lastY = (incremental ? lastY : 0) + o.coord.y * k;
       if (o.op === 'flash') {
+        // T0 / T00 без определения инструмента — команда парковки в конце Excellon, не отверстие
+        if (currentTool != null && /^0+$/.test(currentTool) && tools[currentTool] == null) continue;
         const d = currentTool == null ? 0 : (tools[currentTool] ?? 0);
         positions.push({ x: lastX, y: lastY, d });
         if (d > 0) minDrillMm = minDrillMm == null ? d : Math.min(minDrillMm, d);

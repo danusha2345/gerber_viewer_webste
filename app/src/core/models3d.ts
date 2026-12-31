@@ -84,14 +84,20 @@ function centerAndWrap(
   board: CplBoardInfo,
 ): { group: import('three').Group; autoScale: number } {
   const box = new THREE.Box3().setFromObject(content);
+  const group = new THREE.Group();
+  if (box.isEmpty()) {
+    group.add(content);
+    return { group, autoScale: 1 };
+  }
   const size = new THREE.Vector3();
   const center = new THREE.Vector3();
   box.getSize(size);
   box.getCenter(center);
   const maxExtent = Math.max(size.x, size.y, size.z);
-  const autoScale = detectAutoScale(ext, maxExtent, board);
-  content.position.set(-center.x, -center.y, -center.z);
-  const group = new THREE.Group();
+  const autoScale = Number.isFinite(maxExtent) ? detectAutoScale(ext, maxExtent, board) : 1;
+  if (Number.isFinite(center.x) && Number.isFinite(center.y) && Number.isFinite(center.z)) {
+    content.position.set(-center.x, -center.y, -center.z);
+  }
   group.add(content);
   group.scale.setScalar(autoScale);
   return { group, autoScale };
@@ -105,10 +111,10 @@ export async function loadModel3D(
 ): Promise<LoadedModel3D> {
   const ext = file.ext.toLowerCase().replace(/^\./, '');
 
-  // --- Pick-and-Place / CPL (.pos / .csv) ---
-  if (ext === 'pos' || ext === 'csv' || ext === 'txt') {
+  // --- Pick-and-Place / CPL (.pos / .csv / .mnt / .mnb / .pnp / .pik) ---
+  if (ext === 'pos' || ext === 'csv' || ext === 'txt' || ext === 'mnt' || ext === 'mnb' || ext === 'pnp' || ext === 'pik') {
     const text = file.text ?? (file.bytes ? new TextDecoder().decode(file.bytes) : '');
-    const items = parseCpl(text);
+    const items = parseCpl(text, { filename: file.name });
     if (!items.length) throw new Error(`В файле «${file.name}» не найдены позиции компонентов`);
     const built = buildCplGroup(THREE, items, board);
     return {
@@ -140,6 +146,9 @@ export async function loadModel3D(
         : new THREE.Color(0x9aa4b2);
       const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.55, metalness: 0.25, side: THREE.DoubleSide });
       content.add(new THREE.Mesh(geo, mat));
+    }
+    if (!content.children.length) {
+      throw new Error(`В файле STEP «${file.name}» не найдена 3D-геометрия`);
     }
     const { group, autoScale } = centerAndWrap(THREE, content, ext, board);
     return { group, autoScale, kind: 'step', dispose: () => disposeObjectTree(group) };

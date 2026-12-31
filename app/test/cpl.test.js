@@ -16,7 +16,7 @@ const outfile = path.join(tmpDir, 'cpl.cjs');
 try {
   await build({
     stdin: {
-      contents: `export { parseCpl, buildCplGroup } from './cpl';`,
+      contents: `export { parseCpl, buildCplGroup, dedupeCpl } from './cpl';`,
       resolveDir: path.join(here, '../src/core'),
       loader: 'ts',
     },
@@ -26,7 +26,7 @@ try {
     outfile,
     logLevel: 'silent',
   });
-  const { parseCpl, buildCplGroup } = createRequire(import.meta.url)(outfile);
+  const { parseCpl, buildCplGroup, dedupeCpl } = createRequire(import.meta.url)(outfile);
 
   // 1. KiCad CSV
   const kicadCsv = `Ref,Val,Package,PosX,PosY,Rot,Side
@@ -143,7 +143,45 @@ Units: inches
   assert.equal(foundRefs.size, sBuilt.count);
   sBuilt.dispose();
 
-  console.log('OK: parseCpl (KiCad/JLCPCB/Altium/units) + buildCplGroup (InstancedMesh, pickInfo, explicit dims, fiducial skip, 2000 parts)');
+  // 7. Мульти-CAD edge cases: Altium (mil)/(mm)/(in) в заголовках, EasyEDA (китайский), Eagle .mnt/.mnb, dedupeCpl
+  const altiumUnits = `Designator,Footprint,Mid X(mil),Mid Y(mil),Layer,Rotation,Comment
+R5,0603,1000,500,Top,90,10k
+C7,0402,2000,1000,Bottom,0,1uF`;
+  const rMil = parseCpl(altiumUnits);
+  assert.equal(rMil.length, 2);
+  assert.ok(Math.abs(rMil[0].xMm - 25.4) < 1e-6);
+  assert.ok(Math.abs(rMil[0].yMm - 12.7) < 1e-6);
+  assert.equal(rMil[1].side, 'bottom');
+
+  const easyeda = `位号,封装,层,旋转,中心X,中心Y,参数
+U9,QFN-16_3x3mm,顶层,0,12.5mm,8.0mm,MCU
+R20,R0402,底层,180,20.0mm,10.0mm,4.7k`;
+  const rZh = parseCpl(easyeda);
+  assert.equal(rZh.length, 2);
+  assert.equal(rZh[0].ref, 'U9');
+  assert.equal(rZh[0].side, 'top');
+  assert.equal(rZh[1].side, 'bottom');
+  assert.ok(Math.abs(rZh[0].xMm - 12.5) < 1e-6);
+
+  const eagleMnt = `R1 10.5 20.0 90 10k 0603\nU1 30.0 15.0 0 MCU QFN-32`;
+  const rMnt = parseCpl(eagleMnt, { filename: 'board.mnt' });
+  const rMnb = parseCpl(eagleMnt, { filename: 'board.mnb' });
+  assert.equal(rMnt.length, 2);
+  assert.ok(rMnt.every((x) => x.side === 'top'));
+  assert.ok(rMnb.every((x) => x.side === 'bottom'));
+
+  const rNoSideBottom = parseCpl(`Ref,Val,Package,PosX,PosY,Rot\nC1,100nF,0402,1,2,0`, { filename: 'proj-bottom-pos.csv' });
+  assert.equal(rNoSideBottom[0].side, 'bottom');
+
+  const duped = dedupeCpl([
+    { ref: 'R1', val: '10k', pkg: '', xMm: 1, yMm: 2, rotDeg: 0, side: 'top' },
+    { ref: 'r1', val: '10k', pkg: '0603', xMm: 1, yMm: 2, rotDeg: 0, side: 'top' },
+    { ref: 'R1', val: '10k', pkg: '0603', xMm: 1, yMm: 2, rotDeg: 0, side: 'bottom' },
+  ]);
+  assert.equal(duped.length, 2);
+  assert.equal(duped[0].pkg, '0603', 'предпочитает запись с заполненным pkg');
+
+  console.log('OK: parseCpl (KiCad/JLCPCB/Altium/EasyEDA/Eagle/units) + dedupeCpl + buildCplGroup (InstancedMesh, pickInfo, explicit dims, fiducial skip, 2000 parts)');
 } finally {
   rmSync(tmpDir, { recursive: true, force: true });
 }

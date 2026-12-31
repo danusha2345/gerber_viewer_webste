@@ -1,202 +1,49 @@
-# Gerber Viewer — онлайн-просмотрщик плат для воронки продаж
+# Gerber Viewer
 
-Клиентский (браузерный) просмотрщик Gerber/Excellon для встраивания в WordPress через iframe.
-Пользователь кидает `.zip` → плата рендерится **локально** (ничего не уходит на сервер) → метрики
-(габариты / число слоёв меди / мин. сверло / число отверстий) уходят в калькулятор стоимости,
-а исходный архив прикладывается к заявке Contact Form 7.
+Лёгкий браузерный просмотрщик Gerber/Excellon (2D/3D) с анализом метрик и встраиванием в WordPress через iframe.
+Работает **100% локально** — архивы плат не покидают компьютер пользователя.
 
-ТЗ — `f_0316a2dcf80b4047.docx`.
+- **Онлайн-демо:** [danusha2345.github.io/gerber_viewer_webste](https://danusha2345.github.io/gerber_viewer_webste/)
+- **Поддержать проект:** [boosty.to/danusha/donate](https://boosty.to/danusha/donate)
 
-## Важно: про «GRX» из ТЗ
+## Возможности
 
-ТЗ называет ядром **GRX** («GPU-Accelerated Web Based EDA Viewer»). На 2026-10-01
-[upstream GRX](https://github.com/hpcreery/GRX) — публичный MIT-монорепозиторий с
-`packages/engine` и импортерами. Его README отмечает поддержку Gerber X1/X2/X3,
-Excellon, GDSII и DXF; ODB++/IPC-2581 пока не отмечены реализованными.
-Локальная ветка `grx-engine` содержит эксперимент, а не готовую замену текущего приложения:
-композит готовой платы, метрики, PNG и интеграция формы требуют отдельной проверки.
+- **2D / 3D WebGL** — Clipper2-WASM + Web Workers + Three.js, кэширование геометрии в IndexedDB, поддержка плат 8–16+ слоёв, SVG-фолбэк.
+- **Инструменты осмотра** — режим **X-Ray** в 2D и 3D, **6 цветов паяльной маски** (клик по квадратику слоя маски) с авто-контрастом шелкографии, **линейка** (`L / ΔX / ΔY`), **XY-координаты** курсора и горячие клавиши (`F`, `T`, `B`, `2`, `3`, `M`, `X`, `Esc`).
+- **3D-модели и CPL** — загрузка `.glb/.gltf`, `.wrl`, `.stl`, `.obj` и `.step/.stp` (ленивый `occt-import-js` WASM), а также Pick-and-Place (`.pos`/`.csv`/`.mnt`/`.mnb`) из KiCad, Altium, EasyEDA и Eagle (`InstancedMesh`, верх + низ одновременно, переключатель `[ 3D Детали | ▾ ]`).
+- **Автоопределение и метрики** — content-sniffing + Gerber X2, габариты по контуру, слои меди, мин. сверло, число отверстий, раздельное включение сверловки и фрезерованных пазов.
+- **Экспорт и локализация** — **PNG 1200 DPI** (с `pHYs`-чанком), интерфейс **RU / EN / 中文**, адаптация под мобильные экраны.
+- **WordPress-интеграция** — `postMessage`-мост для передачи метрик в калькулятор и `.zip` в Contact Form 7 (см. [`wordpress/ИНТЕГРАЦИЯ.md`](wordpress/ИНТЕГРАЦИЯ.md)).
 
-**Решение:** строим на **tracespace** — поддерживаемый форк `@sctg/*` (gerber-parser, gerber-plotter,
-pcb-stackup, whats-that-gerber, gerber-to-svg). 2D — векторный SVG из pcb-stackup; 3D — своя векторная
-геометрия из плоттера на Three.js. Поддержка: десктоп Chrome/Edge/Firefox + Safari. Форматы: Gerber + Excellon.
+## Встроенные демо
 
-## Запуск
+На стартовом экране доступны 3 примера в один клик:
+
+1. **Ruthie** — 2-слойная плата Altium с пазами и ENIG-контактами.
+2. **ButterStick r1.0a** — 8-слойная плата FPGA Lattice ECP5 + DDR3 (`1 225` отверстий, CERN OHL v1.2).
+3. **OrangeCrab r0.2** — 6-слойная плата FPGA + DDR3L с объединённым CPL (верх + низ) и `.step`-сборкой (CERN OHL v1.2).
+
+## Запуск и тесты
+
+Требуется Node.js `^20.19.0` или `>=22.12.0`.
 
 ```bash
 cd app
-npm ci              # Node ^20.19.0 или >=22.12.0; lockfile фиксирует версии
-npm run dev          # дев-сервер (Vite), напр. http://localhost:5173
-npm run build        # прод-сборка в app/dist (статика, base='./' — кладётся куда угодно)
-npx tsc --noEmit     # проверка типов
-npm test            # Excellon, геометрия, мост, Worker lifecycle + метрики 11 ZIP
-npm run test:metrics # регресс-тест анализа на архивах из test-data (метрики, отверстия)
-node test/bench-geom.mjs [архив…]  # бенчмарк построения 3D-геометрии на тяжёлых платах
+npm ci              # установка зависимостей
+npm run dev         # dev-сервер (Vite)
+npm run typecheck   # проверка типов TypeScript
+npm test            # тесты парсеров, геометрии, CPL, i18n, PNG, моста и воркера
+npm run build       # прод-сборка в app/dist (base: './')
 ```
 
-Браузерные регрессии production-сборки (Chrome, демо формы):
-```bash
-cd app
-npm run build
-npm run preview -- --host 127.0.0.1 --port 5178 --strictPort
-# в другом терминале, из корня проекта:
-npx --yes --package @playwright/cli playwright-cli -s=gerber-test open http://127.0.0.1:5178/demo.html
-npx --yes --package @playwright/cli playwright-cli -s=gerber-test snapshot
-npx --yes --package @playwright/cli playwright-cli -s=gerber-test run-code --filename app/test/ui-regressions.js
-npx --yes --package @playwright/cli playwright-cli -s=gerber-test close
-```
-Проверяются XSS из имени ZIP, сброс заявки, соответствие вложения исходному ZIP по SHA-256,
-запоздалый ответ Worker, PNG 1200 DPI и переключения 2D/3D. PNG проверки — в `.scratch/`.
+## Деплой
 
-Мобильная раскладка и touch-управление проверяются отдельным сценарием:
-```bash
-# тот же production preview; команды из корня проекта
-npx --yes --package @playwright/cli playwright-cli -s=gerber-mobile open 'http://127.0.0.1:5178/?gvMobileLabel=local'
-npx --yes --package @playwright/cli playwright-cli -s=gerber-mobile snapshot
-npx --yes --package @playwright/cli playwright-cli -s=gerber-mobile run-code --filename app/test/mobile-ui-regressions.js
-npx --yes --package @playwright/cli playwright-cli -s=gerber-mobile close
-```
-Сценарий проверяет доступность всех слоёв и кнопки «Применить», отсутствие горизонтального
-переполнения, инструменты 2D/3D, PNG, сворачивание панели и touch pan/zoom. Размеры задаются
-параметром `gvMobileSizes=360x740,844x390`; отчёт и снимки сохраняются в `.scratch/`.
-Это эмуляция размеров и touch-событий в Chrome, не проверка на физическом телефоне.
-На компактном экране маппинг занимает всю рабочую область, его кнопка закреплена под
-списком; при просмотре панель изначально свёрнута, а инструменты размещены над платой.
+- **GitHub Pages:** настроен workflow [`.github/workflows/pages.yml`](.github/workflows/pages.yml) — при push в `master` прогоняет `typecheck`, `test`, `build` и публикует `app/dist`.
+- **Свой сервер (SSH):** `DEPLOY_SSH_HOST=user@your-server python3 tools/deploy-demo.py --revision <git-sha>` (поддерживает переменные `DEPLOY_LIVE_DIR`, `DEPLOY_BACKUP_DIR`, `DEPLOY_REMOTE_STAGE_PREFIX`, `DEPLOY_OWNER`).
 
-Раздельная сверловка: `app/test/drill-visibility-ui.js` запускается тем же CLI через
-`run-code --filename` на `/` с параметром `gvDrillLabel=local` (или `public`). Проверяются
-два независимых файла, обе стороны 2D, 3D, SVG, PNG, включение после Apply и быстрые
-переключения во время сборки. Отверстия проверяются по пикселям; камера и canvas
-сохраняются при обновлении. `npm run test:drill-selection` проверяет тот же выбор файлов
-в Worker на реальных Excellon и Ruthie, включая единицы и ключи кэша.
+## Архитектура
 
-`app/public/test-data/` — тестовые архивы (KiCad/Altium/OrCAD/… + синтетические с `expected.json`).
-В дев-режиме на дропзоне есть кнопки быстрой загрузки примеров.
-
-## Онлайн-демо и деплой
-
-Онлайн-демо: **https://danusha2345.github.io/gerber_viewer_webste/** (GitHub Pages).
-- `/` — вьювер (есть кнопка «Открыть пример платы», чтобы попробовать без своих файлов).
-- `/demo.html` — демо полной воронки (вьювер в iframe + калькулятор + Contact Form 7), `gerber-bridge.js`.
-
-### GitHub Pages
-
-Workflow [`.github/workflows/pages.yml`](.github/workflows/pages.yml) собирает и публикует `app/dist`
-на GitHub Pages при push в `master` (или ручном запуске `workflow_dispatch`): выполняет `npm ci`,
-`npm run typecheck`, `npm test` и `npm run build` в `app/`.
-Для включения откройте в репозитории **Settings → Pages → Build and deployment → Source: GitHub Actions**.
-Благодаря `base: './'` в Vite относительные пути работают на адресе `https://<owner>.github.io/<repo>/`.
-
-### Альтернативный деплой на свой сервер
-
-Для публикации `app/dist` по SSH (build локально, на сервер только статика):
-```bash
-# после проверок и фиксации исходников; workspace должен быть чистым
-cd app
-npm run build
-cd ..
-DEPLOY_SSH_HOST=user@your-server python3 tools/deploy-demo.py --revision <полный-SHA-родительского-коммита>
-```
-Скрипт сверяет загруженные файлы, сохраняет проверенный SHA-256 бэкап текущего сайта
-в `$DEPLOY_BACKUP_DIR` (по умолчанию `/var/www/gerber-viewer-backups`), публикует assets
-до входных документов и заменяет файлы через `os.replace`. Старые хэшированные assets
-сохраняются для открытых вкладок; при ошибке файлового readback восстанавливается бэкап.
-`build-info.json` связывает коммит и контрольные суммы статики.
-Опциональные переменные окружения: `DEPLOY_LIVE_DIR`, `DEPLOY_BACKUP_DIR`,
-`DEPLOY_REMOTE_STAGE_PREFIX`, `DEPLOY_OWNER`. После команды обязательны внешний
-HTTPS/readback и браузерный smoke.
-
-## Архитектура (`app/src/`)
-
-- **Vite + Preact + TS.** Вся тяжёлая работа — в Web Worker (`core/pcb.worker.ts`): распаковка zip,
-  детект слоёв, рендер pcb-stackup, метрики, плоттинг для 3D. UI не блокируется.
-- **Детект слоёв** (`core/detect.ts`) — по **содержимому** (content-sniffing), а не только по имени:
-  расширение легко врёт (ekf2/orcad/README). Плюс X2 `TF.FileFunction`. Fallback — ручной маппинг.
-- **Единый GL-вьювер** (`components/ViewerGL.tsx`, режимы 2D/3D) — одна Three.js-сцена из векторной
-  геометрии платы. **2D = ортокамера строго сверху/снизу** (как у JLCPCB): пан/зум меняют только матрицу
-  камеры без перестроения геометрии. Вписывание учитывает aspect ratio и поля, а начальный
-  3D-кадр — FOV и размеры платы, поэтому вытянутые платы не обрезаются. Пока геометрия считается
-  (первые секунды после «Применить»), 2D работает через SVG-фолбэк (`components/Viewer2D.tsx`,
-  pcb-stackup) — он же источник PNG-экспорта. Рендер по требованию (кадр только при изменениях).
-- **Видимость сверловки** — круглые отверстия и фрезерованные пазы каждого файла
-  переключаются независимо в 2D и 3D. Worker
-  получает актуальные галочки; метрики и габариты сохраняют снимок Apply. Частичная
-  сверловка обновляет геометрию в фоне с прогрессом и кэшем, быстрые клики объединяются
-  в последнюю очередь. Камера, масштаб и проекция сохраняются. Выключение всей
-  сверловки использует готовый сплошной вариант; медь/маска/шелк переключаются сразу.
-  PNG строится по выбранным слоям на момент нажатия, включая ещё не завершённый SVG-ответ.
-  Маршруты фрезы берутся из того же Excellon-плоттера, что используется для SVG;
-  линии и дуги вырезаются из текстолита, меди и маски с учётом контура платы.
-  `app/tools/fix-plotter.mjs` исправляет опечатку `deltaX` в радиусной дуге `A` общей
-  зависимости `@sctg/gerber-plotter`. Правка проверяется и применяется при установке,
-  сборке и тестах; изменившийся upstream-код требует явной проверки вместо слепой замены.
-- **Геометрия платы** (`core/boardGeom.ts` + `core/clip.ts`) — из image-trees плоттера, целиком в воркере.
-  Булевы операции и триангуляция — **Clipper2-WASM** (`clipper2-wasm`; martinez/polygon-clipping был в
-  10-20 раз медленнее и падал в SweepLine): union dark / difference clear **последовательно** по
-  image-tree, отверстия вычитаются. Перфорированные регионы триангулируются через
-  `libtess` сразу: WASM-триангулятор на сложных масках мог терять отверстия или abort.
-  Простые сплошные регионы используют WASM с проверкой площади; упрощение колец не
-  применяется, чтобы сохранить маленькие via.
-  Два wasm-инстанса: триангулятор может кинуть C++-исключение (abort) — изоляция не даёт ему отравить
-  булевы операции, мёртвый инстанс пересоздаётся. Дуги сэмплируются по **хордовой ошибке 2 мкм** —
-  круги сэмплируются с контролируемой точностью. Верх/низ считаются параллельно в под-воркерах.
-  Модель: текстолит → медь → золото ENIG (открытая медь = пересечение окна маски и меди) → зелёная
-  полупрозрачная маска → шелк → паста; сквозные металлизированные отверстия. Свет «headlight».
-  Счёт распараллелен на **4 задачи** (2 стороны × медь / маска+шелк+паста) в под-воркерах
-  (`geomTask.worker.ts`), каждая сама плоттит свои слои; медная задача отдаёт регион меди масочной
-  (золото) сразу после union. Готовая геометрия кэшируется в IndexedDB (`core/geomCache.ts`,
-  ключ — SHA-256 текстов слоёв): повторное «Применить» той же платы — мгновенно.
-- **Настоящий контур** — линии/дуги/G36-регионы образуют подложку и внутренние вырезы.
-  Поверхности маски, меди, пасты и шелка обрезаются по форме платы. При отсутствующем или
-  некорректном контуре используется bbox. Версия кэша повышена, outline входит в ключ.
-- **Компактные буферы** (`core/indexGeometry.ts`) — точное индексирование плоских поверхностей
-  в Worker, без округления координат/сглаживания и дополнительных draw calls. Positions,
-  normals и indices передаются в UI и кэшируются готовыми; sparse/non-planar остаются soup.
-  При недоступном WebGL или ошибке построения 3D остаётся рабочий SVG-просмотр 2D.
-- **Метрики** (`core/metrics.ts`, `core/parse.ts`) — габариты из контура (viewBox pcb-stackup),
-  слои меди, мин. сверло и число отверстий из Excellon (координаты МОДАЛЬНЫЕ — опущенную ось переносим).
-
-### Сборка под браузер
-`@sctg/gerber-*` используют `readable-stream` и Node globals. `vite.config.ts` задаёт узкие
-aliases для `stream`, `buffer`, `events`, `util`, `string_decoder`, `process`, включая формы
-`node:` и завершающий `/`. `boot-polyfills.ts` первым устанавливает реальные browser
-`process`/`Buffer`/`global` в основном потоке и воркерах. Широкий `node-stdlib-browser`
-исключён вместе с неиспользуемой crypto-цепочкой. `esbuild` явно объявлен для Node-тестов;
-Vite 8 собирает production-код через Rolldown.
-
-## Статус
-
-**Готово:** распаковка/детект/маппинг, метрики (проверены на синтетике и реальных платах),
-2D-просмотр (зум/панорама/Top-Bottom/фон/PNG), 3D-просмотр (вращение/зум/слои, реалистичная модель),
-панель слоёв с вкл/выкл.
-
-**Воронка (ядро ТЗ) — реализовано:**
-- [x] PNG-экспорт высокого DPI (1200 dpi + pHYs-чанк) — `app/src/core/exportPng.ts`
-- [x] `postMessage`-мост iframe→родитель (метрики + исходный `.zip`) — `app/src/core/bridge.ts`
-- [x] WordPress-сниппет: метрики→калькулятор, `.zip`→Contact Form 7 (`DataTransfer`) — `wordpress/gerber-bridge.js`
-- [x] Инструкция по интеграции + демо — `wordpress/ИНТЕГРАЦИЯ.md`, `wordpress/demo.html`
-- [x] Регрессии моста в production-демо Chrome — `app/test/ui-regressions.js`
-- [ ] Проверка на настоящем WordPress/Contact Form 7 и в Firefox/Safari
-
-После ревью исправлены G90/G91 и модальные перемещения Excellon, смена единиц,
-минимальное сверло по использованным инструментам, полные окружности Gerber и
-внутренняя прозрачность апертур/макросов. Старые ответы Worker не меняют новую плату;
-смена платы аннулирует заявку и вложение; имя ZIP выводится текстом. Ошибка автоматического
-прикрепления файла очищает предыдущий ZIP и предлагает выбрать архив вручную.
-Версия кэша геометрии повышена: старые результаты до исправления не используются.
-
-Контроль последовательного ядра в Node (2026-10-01, `test/bench-geom.mjs`): BeagleBoard
-6 слоёв ~2.6 с, i.MX8MP SOM 6 слоёв ~4.9 с, EVB 4 слоя ~13.0 с. Это локальные одиночные
-замеры, не обещание FPS на пользовательском GPU. `app/test/heavy-ui-regressions.js`
-проверяет эти три платы и legacy EKF: обе стороны, кадрирование, отверстия, 2D/3D,
-холодную/повторную загрузку, реальные пиксели и отсутствие runtime errors.
-Корпус и screenshots дополняют контрольные Gerber-регрессии площади/топологии.
-Формат Excellon без объявления определяется по ширине координат
-(`core/detect.ts::detectDrillFormat`) — лечит «отверстия в 10 раз меньше» у Allegro 3.5.
-
-**Ограничения:** blind/buried vias пока отображаются как сквозные; per-drill глубины не
-восстанавливаются. Flash/step-repeat mechanical outline использует bbox fallback.
-Частичный металлический ствол краевого отверстия пока не обрезается по контуру.
-Legacy filename-эвристики имеют низкую уверенность; проверяйте маппинг перед анализом.
-
-Эталонного набора архивов от заказчика пока нет (в ТЗ «приложен», но не передан).
-`топ/боттом-2д/3д.png` — референс рендера из JLCPCB для сверки.
+- `app/src/core/` — Web Worker (`pcb.worker.ts`), парсинг и автодетект (`detect.ts`, `parse.ts`, `analysis.ts`, `metrics.ts`), 3D-геометрия (`boardGeom.ts`, `clip.ts`, `buildBoard.ts`, `geomCache.ts`), 3D-модели и CPL (`models3d.ts`, `cpl.ts`, `step.worker.ts`), PNG-экспорт (`exportPng.ts`), i18n (`i18n.ts`), iframe-мост (`bridge.ts`).
+- `app/src/components/` — `DropZone`, `MappingTable`, `LayerPanel`, `MetricsPanel`, `ViewerGL`, `Viewer2D`.
+- `wordpress/` — `gerber-bridge.js`, демо воронки и инструкция по встраиванию.
+- `test-data/` — реальные и синтетические тестовые архивы (см. [`test-data/README.md`](test-data/README.md)).

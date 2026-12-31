@@ -102,7 +102,8 @@ select:focus, input[type="text"]:focus { outline: none; border-color: var(--acce
 .dz-donate { margin-top: 22px; }
 .file-badge { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ignored-badge { flex: none; white-space: nowrap; cursor: help; }
-.workspace { display: grid; grid-template-columns: 340px 1fr; gap: 0; flex: 1; min-height: 0; }
+.workspace { display: grid; grid-template-columns: 356px 1fr; gap: 0; flex: 1; min-height: 0; }
+.workspace.phase-mapping { grid-template-columns: minmax(520px, 640px) 1fr; }
 .workspace.collapsed { grid-template-columns: 0 1fr; }   /* свёрнуто → плата на всю ширину */
 /* НЕ display:none (иначе вьюпорт уедет в нулевую колонку грида) — колонка 0px + клип содержимого */
 .workspace.collapsed .sidebar { overflow: hidden; padding: 0; border-right: none; }
@@ -163,14 +164,14 @@ select:focus, input[type="text"]:focus { outline: none; border-color: var(--acce
 .mapping-card { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .mapping-card > h2, .mapping-card > .maphead, .mapping-actions { flex: none; }
 .maplist { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
-.maprow { display: grid; grid-template-columns: 16px minmax(0, 1fr) 108px 60px 20px; gap: 6px; align-items: center; padding: 4px 0; border-bottom: 1px solid rgba(37, 48, 63, 0.55); }
+.maprow { display: grid; grid-template-columns: 18px minmax(0, 1fr) 142px 84px 44px; gap: 8px; align-items: center; padding: 5px 0; border-bottom: 1px solid rgba(37, 48, 63, 0.55); }
 .maprow.maphead { color: var(--muted); font-size: 11px; border-bottom: 1px solid var(--line); padding-bottom: 5px; }
 .maprow.disabled { opacity: 0.45; }
-.maprow select { width: 100%; min-width: 0; font-size: 11px; padding: 3px 4px; }
-.mapfile { min-width: 0; display: flex; flex-direction: column; line-height: 1.15; }
-.mapfile .fn { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.maprow .ord { display: flex; gap: 1px; }
-.maprow .ord button { padding: 0 3px; font-size: 10px; line-height: 1.5; border-radius: 4px; }
+.maprow select { width: 100%; min-width: 0; font-size: 12px; padding: 4px 6px; }
+.mapfile { min-width: 0; display: flex; flex-direction: column; line-height: 1.2; }
+.mapfile .fn { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.maprow .ord { display: flex; gap: 3px; justify-content: flex-end; }
+.maprow .ord button { padding: 1px 5px; font-size: 11px; line-height: 1.45; border-radius: 4px; }
 .conf { font-size: 9px; padding: 0 5px; border-radius: 99px; border: 1px solid var(--line); align-self: flex-start; margin-top: 1px; }
 .conf.low { color: var(--warn); border-color: var(--warn); }
 .conf.medium { color: var(--accent); border-color: var(--accent); }
@@ -289,7 +290,7 @@ select:focus, input[type="text"]:focus { outline: none; border-color: var(--acce
   .workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, min(35%, 250px)) minmax(0, 1fr); }
   .workspace.collapsed { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
   .workspace.collapsed .sidebar { display: none; }
-  .workspace.phase-mapping, .workspace.phase-busy { grid-template-rows: minmax(0, 1fr); }
+  .workspace.phase-mapping, .workspace.phase-busy { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
   .phase-mapping .viewport, .phase-busy .viewport { display: none; }
   .sidebar { border-right: none; border-bottom: 1px solid var(--line); }
   .phase-mapping .sidebar, .phase-busy .sidebar { overflow: hidden; }

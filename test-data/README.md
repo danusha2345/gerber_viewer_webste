@@ -25,6 +25,7 @@
 | `heavy_imx8mp_evb_4layer.zip` | [Olimex iMX8MP-SOM-EVB](https://github.com/OLIMEX/iMX8MP-SOM-EVB) (GPLv3) | 4 слоя, самые крупные файлы (F_Cu 2.1МБ) | пропускная способность парсера; SVG ~2.5МБ/9k эл. |
 | `heavy_beagleboard_xm_6layer_allegro.zip` | [BeagleBoard-xM](https://github.com/beagleboard/beagleboard-xm) (CC-BY-SA) | 6 слоёв, **Cadence Allegro** `.art`+`.tap` | НЕ-KiCad формат: тест content-sniff и устойчивости парсера к чужому диалекту |
 | `butterstick_r1.0a_8layer.zip` | [ButterStick r1.0a](https://github.com/butterstick-fpga/butterstick-hardware) (CERN OHL v1.2, OSHWA) | 8 слоёв, ECP5 FPGA (BGA381) + 2×DDR3 + GigE + SYZYGY, 1 225 отв., 80×49 мм | 8-слойная KiCad/X2-плата (все 17 файлов high-confidence), `analyzeBoard` ~260 мс, 3D ~2.0 с (2.58M вершин) |
+| `orangecrab_r0.2_6layer_3d.zip` | [OrangeCrab r0.2](https://github.com/orangecrab-fpga/orangecrab-hardware) (CERN OHL v1.2, OSHWA) | 6 слоёв, Lattice ECP5 FPGA + DDR3L + USB-C, 3.25 МиБ | включает KiCad top/bottom CPL (75 + 73 деталей, `InstancedMesh`) и реальный 3D STEP 13.3 МБ (151 меш, 121k треугольников) |
 
 **Замеры (Node, полный конвейер unzip→detect→метрики→pcb-stackup):** самая плотная 6-слойка — ~890 мс, плата с F_Cu 2.1МБ — ~895 мс. В браузере этот конвейер идёт в Web Worker → UI не блокируется. SVG ≤9k элементов — браузер тянет статикой; для патологических случаев — растр-в-canvas.
 

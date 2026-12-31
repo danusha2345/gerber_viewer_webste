@@ -114,15 +114,22 @@ export function ViewerGL({
   measureRef.current = measure;
 
   // === 3D модели деталей и Pick-and-Place (CPL) ===
+  // Порядок автозагрузки: сначала мгновенный CPL (top перед bottom), затем лёгкие меши, тяжёлый STEP в конце.
   const extraItems = useMemo<ExtraOption[]>(() => {
-    const out: ExtraOption[] = [];
-    for (const m of extras?.models ?? []) out.push({ path: m.path, name: m.name, ext: m.ext, kind: 'model', size: m.size });
-    for (const c of extras?.cpl ?? []) {
+    const cpls: ExtraOption[] = (extras?.cpl ?? []).map((c) => {
       const dot = c.name.lastIndexOf('.');
       const ext = dot >= 0 ? c.name.slice(dot + 1).toLowerCase() : 'pos';
-      out.push({ path: c.path, name: c.name, ext, kind: 'cpl', size: c.size });
+      return { path: c.path, name: c.name, ext, kind: 'cpl', size: c.size };
+    });
+    cpls.sort((a, b) => Number(/bot/i.test(a.name)) - Number(/bot/i.test(b.name)));
+    const light: ExtraOption[] = [];
+    const heavy: ExtraOption[] = [];
+    for (const m of extras?.models ?? []) {
+      const opt: ExtraOption = { path: m.path, name: m.name, ext: m.ext, kind: 'model', size: m.size };
+      if (m.ext === 'step' || m.ext === 'stp') heavy.push(opt);
+      else light.push(opt);
     }
-    return out;
+    return [...cpls, ...light, ...heavy];
   }, [extras]);
   const [modelsOpen, setModelsOpen] = useState(false);
   const [modelLoading, setModelLoading] = useState(false);
@@ -135,6 +142,7 @@ export function ViewerGL({
   const [modelScale, setModelScale] = useState<ScalePreset>('auto');
   const [modelRotX, setModelRotX] = useState(0);
   const [modelRotZ, setModelRotZ] = useState(0);
+  const [modelZOffset, setModelZOffset] = useState(0);
   const [modelFlipY, setModelFlipY] = useState(false);
   const autoTriedRef = useRef(false);
   const modelReqIdRef = useRef(0);
@@ -146,6 +154,7 @@ export function ViewerGL({
     scalePreset: ScalePreset,
     rotX: number,
     rotZ: number,
+    zOffset: number,
   ) => {
     const root = modelsRootRef.current;
     if (root) root.visible = vis;
@@ -154,9 +163,11 @@ export function ViewerGL({
       const s = scalePreset === 'auto' ? loaded.autoScale : Number(scalePreset);
       loaded.group.scale.setScalar(Number.isFinite(s) && s > 0 ? s : 1);
       loaded.group.rotation.set((rotX * Math.PI) / 180, 0, (rotZ * Math.PI) / 180);
+      loaded.group.position.set(0, 0, zOffset);
     } else {
       loaded.group.scale.setScalar(1);
       loaded.group.rotation.set(0, 0, 0);
+      loaded.group.position.set(0, 0, 0);
     }
     const isTranslucent = opacity < 0.999;
     loaded.group.traverse((o) => {
@@ -213,8 +224,9 @@ export function ViewerGL({
     setModelScale('auto');
     setModelRotX(0);
     setModelRotZ(0);
+    setModelZOffset(0);
     setModelFlipY(false);
-    applyModelProps(loaded, true, 1, 'auto', 0, 0);
+    applyModelProps(loaded, true, 1, 'auto', 0, 0, 0);
   };
 
   const loadModelFromInput = async (input: { name: string; ext: string; bytes?: ArrayBuffer; text?: string }) => {
@@ -312,12 +324,12 @@ export function ViewerGL({
     };
     loadedModelRef.current = updated;
     modelsRootRef.current.add(updated.group);
-    applyModelProps(updated, modelVisible, modelOpacity, modelScale, modelRotX, modelRotZ);
+    applyModelProps(updated, modelVisible, modelOpacity, modelScale, modelRotX, modelRotZ, modelZOffset);
   };
 
   useEffect(() => {
-    applyModelProps(loadedModelRef.current, modelVisible, modelOpacity, modelScale, modelRotX, modelRotZ);
-  }, [modelVisible, modelOpacity, modelScale, modelRotX, modelRotZ]);
+    applyModelProps(loadedModelRef.current, modelVisible, modelOpacity, modelScale, modelRotX, modelRotZ, modelZOffset);
+  }, [modelVisible, modelOpacity, modelScale, modelRotX, modelRotZ, modelZOffset]);
 
   useEffect(() => {
     if (mode !== '3d' && partHudRef.current) {
@@ -958,6 +970,12 @@ export function ViewerGL({
               {loadedMeta.kind !== 'cpl' ? (
                 <>
                   <div class="models-row">
+                    <span class="muted">{t('models.zOffset')}</span>
+                    <input type="range" min="-5" max="5" step="0.2" value={modelZOffset}
+                      onInput={(e) => setModelZOffset(Number((e.target as HTMLInputElement).value))} />
+                    <span style="min-width:44px;text-align:right">{modelZOffset >= 0 ? '+' : ''}{modelZOffset.toFixed(1)}</span>
+                  </div>
+                  <div class="models-row">
                     <span class="muted">{t('models.scale')}</span>
                     <div class="models-btns">
                       {(['auto', '1', '2.54', '1000'] as ScalePreset[]).map((p) => (
@@ -970,7 +988,7 @@ export function ViewerGL({
                   <div class="models-btns">
                     <button type="button" onClick={() => setModelRotX((v) => (v + 90) % 360)}>{t('models.rotX')}</button>
                     <button type="button" onClick={() => setModelRotZ((v) => (v + 90) % 360)}>{t('models.rotZ')}</button>
-                    <button type="button" onClick={() => { setModelScale('auto'); setModelRotX(0); setModelRotZ(0); setModelOpacity(1); }}>{t('models.reset')}</button>
+                    <button type="button" onClick={() => { setModelScale('auto'); setModelRotX(0); setModelRotZ(0); setModelZOffset(0); setModelOpacity(1); }}>{t('models.reset')}</button>
                   </div>
                 </>
               ) : (

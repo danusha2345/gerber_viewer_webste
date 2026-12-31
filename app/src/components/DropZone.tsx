@@ -34,7 +34,8 @@ export function DropZone({ onFile, locale }: { onFile: (f: File) => void; locale
   const DEV = import.meta.env.DEV;
   const DEMO_SAMPLE = 'Ruthie_V1R0_altium_2layer.zip';
   const DEMO_HEAVY_SAMPLE = 'butterstick_r1.0a_8layer.zip';
-  const SAMPLES = ['synthetic_2layer_50x30.zip', 'Ruthie_V1R0_altium_2layer.zip', 'butterstick_r1.0a_8layer.zip', 'heavy_imx8mp_som_6layer.zip'];
+  const DEMO_3D_SAMPLE = 'orangecrab_r0.2_6layer_3d.zip';
+  const SAMPLES = ['synthetic_2layer_50x30.zip', 'Ruthie_V1R0_altium_2layer.zip', 'butterstick_r1.0a_8layer.zip', 'orangecrab_r0.2_6layer_3d.zip', 'heavy_imx8mp_som_6layer.zip'];
   const [loadingSample, setLoadingSample] = useState(false);
   const [sampleError, setSampleError] = useState<string | null>(null);
   const loadSample = async (name: string) => {
@@ -81,6 +82,10 @@ export function DropZone({ onFile, locale }: { onFile: (f: File) => void; locale
         <button class="sample-btn sample-btn-secondary" disabled={loadingSample}
           onClick={(e) => { e.stopPropagation(); loadSample(DEMO_HEAVY_SAMPLE); }}>
           {loadingSample ? t('dropzone.sampleLoading') : t('dropzone.sampleHeavyBtn')}
+        </button>
+        <button class="sample-btn sample-btn-secondary" disabled={loadingSample}
+          onClick={(e) => { e.stopPropagation(); loadSample(DEMO_3D_SAMPLE); }}>
+          {loadingSample ? t('dropzone.sampleLoading') : t('dropzone.sample3dBtn')}
         </button>
       </div>
       {sampleError && <div class="row small muted" style="margin-top:8px;justify-content:center">{t('dropzone.sampleError', { error: sampleError })}</div>}

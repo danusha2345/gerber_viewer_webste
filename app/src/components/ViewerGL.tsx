@@ -138,6 +138,8 @@ export function ViewerGL({
   const [selectedExtraPath, setSelectedExtraPath] = useState('');
   const [loadedMeta, setLoadedMeta] = useState<{ name: string; kind: 'mesh' | 'step' | 'cpl'; count?: number; autoScale: number } | null>(null);
   const [modelVisible, setModelVisible] = useState(true);
+  const modelVisibleRef = useRef(modelVisible);
+  modelVisibleRef.current = modelVisible;
   const [modelOpacity, setModelOpacity] = useState(1);
   const [modelScale, setModelScale] = useState<ScalePreset>('auto');
   const [modelRotX, setModelRotX] = useState(0);
@@ -157,8 +159,16 @@ export function ViewerGL({
     zOffset: number,
   ) => {
     const root = modelsRootRef.current;
-    if (root) root.visible = vis;
-    if (!loaded) return;
+    if (root) root.visible = vis && loaded != null;
+    if (!vis && partHudRef.current) {
+      partHudRef.current.style.display = 'none';
+      partHudRef.current.textContent = '';
+    }
+    if (!loaded) {
+      apiRef.current?.invalidate();
+      return;
+    }
+    loaded.group.visible = vis;
     if (loaded.kind !== 'cpl') {
       const s = scalePreset === 'auto' ? loaded.autoScale : Number(scalePreset);
       loaded.group.scale.setScalar(Number.isFinite(s) && s > 0 ? s : 1);
@@ -195,6 +205,7 @@ export function ViewerGL({
       modelsRootRef.current?.remove(prev.group);
       prev.dispose();
     }
+    if (modelsRootRef.current) modelsRootRef.current.visible = false;
     if (partHudRef.current) {
       partHudRef.current.style.display = 'none';
       partHudRef.current.textContent = '';
@@ -219,6 +230,7 @@ export function ViewerGL({
     loadedModelRef.current = loaded;
     modelsRootRef.current?.add(loaded.group);
     setLoadedMeta({ name, kind: loaded.kind, count: loaded.count, autoScale: loaded.autoScale });
+    modelVisibleRef.current = true;
     setModelVisible(true);
     setModelOpacity(1);
     setModelScale('auto');
@@ -331,13 +343,6 @@ export function ViewerGL({
     applyModelProps(loadedModelRef.current, modelVisible, modelOpacity, modelScale, modelRotX, modelRotZ, modelZOffset);
   }, [modelVisible, modelOpacity, modelScale, modelRotX, modelRotZ, modelZOffset]);
 
-  useEffect(() => {
-    if (mode !== '3d' && partHudRef.current) {
-      partHudRef.current.style.display = 'none';
-      partHudRef.current.textContent = '';
-    }
-  }, [mode]);
-
   const toggleModelsPanel = () => {
     setModelsOpen((prev) => {
       const next = !prev;
@@ -395,6 +400,7 @@ export function ViewerGL({
         // Отдельный контейнер для 3D-моделей/CPL (сосед built.group): пересборка сверловки не сбрасывает модели.
         const modelsRoot = new THREE.Group();
         modelsRoot.rotation.x = -Math.PI / 2;
+        modelsRoot.visible = false;
         scene.add(modelsRoot);
         modelsRootRef.current = modelsRoot;
         // свет «от глаз» (headlight): следует за камерой → одинаковое освещение при вращении,
@@ -726,46 +732,49 @@ export function ViewerGL({
         let lastPickTime = 0;
         const pickRaycaster = new THREE.Raycaster();
         const pickNdc = new THREE.Vector2();
+        const updatePartHover = (e: PointerEvent) => {
+          const partHud = partHudRef.current;
+          if (!partHud) return;
+          const loaded = loadedModelRef.current;
+          if (!loaded?.pickInfo || !modelVisibleRef.current || !modelsRoot.visible || (curMode === '2d' && measureRef.current)) {
+            partHud.style.display = 'none';
+            return;
+          }
+          const now = performance.now();
+          if (now - lastPickTime < 32) return;
+          lastPickTime = now;
+          const r = renderer.domElement.getBoundingClientRect();
+          if (!r.width || !r.height) return;
+          pickNdc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+          pickRaycaster.setFromCamera(pickNdc, cam);
+          const hits = pickRaycaster.intersectObject(loaded.group, true);
+          const first = hits.find((h) => h.instanceId != null);
+          const info = first && first.instanceId != null ? loaded.pickInfo(first.object, first.instanceId) : null;
+          if (info) {
+            partHud.textContent = `${info.ref} · ${info.val} · ${info.pkg} (${info.side})`;
+            partHud.style.display = 'block';
+          } else {
+            partHud.style.display = 'none';
+          }
+        };
         const onPointerMove = (e: PointerEvent) => {
           const hud = coordHudRef.current;
           if (curMode !== '2d') {
             if (hud) hud.style.opacity = '0';
-            const partHud = partHudRef.current;
-            const loaded = loadedModelRef.current;
-            if (partHud && loaded?.pickInfo && modelsRoot.visible) {
-              const now = performance.now();
-              if (now - lastPickTime < 32) return;
-              lastPickTime = now;
-              const r = renderer.domElement.getBoundingClientRect();
-              if (!r.width || !r.height) return;
-              pickNdc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
-              pickRaycaster.setFromCamera(pickNdc, cam);
-              const hits = pickRaycaster.intersectObject(loaded.group, true);
-              const first = hits.find((h) => h.instanceId != null);
-              const info = first && first.instanceId != null ? loaded.pickInfo(first.object, first.instanceId) : null;
-              if (info) {
-                partHud.textContent = `${info.ref} · ${info.val} · ${info.pkg} (${info.side})`;
-                partHud.style.display = 'block';
-              } else {
-                partHud.style.display = 'none';
-              }
-            } else if (partHud) {
-              partHud.style.display = 'none';
-            }
+            updatePartHover(e);
             return;
           }
-          if (partHudRef.current) partHudRef.current.style.display = 'none';
           const pt = unprojectToBoard(e.clientX, e.clientY);
-          if (!pt) return;
-          if (hud) {
+          if (pt && hud) {
             const unit = translate(localeRef.current, 'viewer.unitMm');
             hud.textContent = `X: ${pt.bx.toFixed(2)}  Y: ${pt.by.toFixed(2)} ${unit}`;
             hud.style.opacity = '1';
           }
-          if (measureRef.current) {
+          if (pt && measureRef.current) {
             const st = measureStateRef.current;
             if (st.a && !st.b) { st.hover = pt; syncMeasure(); }
           }
+          updatePartHover(e);
         };
         const onPointerUp = (e: PointerEvent) => {
           const prev = downInfo;
@@ -902,11 +911,11 @@ export function ViewerGL({
               <button class={proj === 'persp' ? 'on' : ''} onClick={() => setProj('persp')}>{t('viewer.persp')}</button>
               <button class={proj === 'ortho' ? 'on' : ''} onClick={() => setProj('ortho')}>{t('viewer.ortho')}</button>
             </div>
-            <button class={modelsOpen ? 'on' : ''} title={t('models.btnTitle')} aria-pressed={modelsOpen} onClick={toggleModelsPanel}>
-              {t('models.btn')}{extraItems.length > 0 ? ` (${extraItems.length})` : ''}
-            </button>
           </>
         )}
+        <button class={modelsOpen || (loadedMeta != null && modelVisible) ? 'on' : ''} title={t('models.btnTitle')} aria-pressed={modelsOpen} onClick={toggleModelsPanel}>
+          {t('models.btn')}{extraItems.length > 0 ? ` (${extraItems.length})` : ''}
+        </button>
         <button class={xray ? 'on' : ''} title={t('viewer.xrayTitle')} aria-pressed={xray} onClick={() => setXray((v) => !v)}>{t('viewer.xray')}</button>
         <div class="seg" title={t('viewer.bgTitle')}>
           <button class={bg === 'graphite' ? 'on' : ''} onClick={() => setBg('graphite')}>{t('viewer.bgGraphite')}</button>
@@ -915,7 +924,7 @@ export function ViewerGL({
           <button class={bg === 'black' ? 'on' : ''} onClick={() => setBg('black')}>{t('viewer.bgBlack')}</button>
         </div>
       </div>
-      {mode === '3d' && modelsOpen && (
+      {modelsOpen && (
         <div class="models-popover">
           <div class="models-head">
             <span>{t('models.btn')}</span>

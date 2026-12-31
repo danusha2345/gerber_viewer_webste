@@ -229,6 +229,50 @@ const CHIP_SIZES: Record<string, [number, number, number]> = {
   '2512': [6.3, 3.2, 0.9],
 };
 
+function isNonPhysicalPart(ref: string, pkg: string): boolean {
+  if (/^(?:FID\d*|MH\d+|TP\d+)$/i.test(ref)) return true;
+  if (/(?:FIDUCIAL|MOUNTING[_\s-]?HOLE|TEST[_\s-]?POINT)/i.test(pkg)) return true;
+  return false;
+}
+
+function clampDim(v: number): number {
+  return Math.max(0.3, Math.min(40, v));
+}
+
+function heightForPackage(p: string, style: StyleKey): number {
+  if (/(?:BGA|LGA)/.test(p)) return 1.2;
+  if (/(?:WLCSP|X2SON)/.test(p)) return 0.55;
+  if (/(?:WSON|DFN|QFN)/.test(p)) return 0.8;
+  if (style === 'conn') return 3.0;
+  if (style === 'ic') return 1.0;
+  return 0.8;
+}
+
+function extractExplicitBodyMm(p: string): [number, number] | null {
+  // 1. Явный размер корпуса с суффиксом mm: 1.934x2.434mm, 9.0x13.0mm, 3x3mm (пропускаем EP*!)
+  const mmRe = /(\d+(?:\.\d+)?)X(\d+(?:\.\d+)?)MM/g;
+  let m: RegExpExecArray | null;
+  while ((m = mmRe.exec(p)) !== null) {
+    const prefix = p.slice(Math.max(0, m.index - 6), m.index);
+    if (/(?:EP|PITCH|P)$/.test(prefix) || /LAYOUT/.test(prefix)) continue;
+    const a = Number(m[1]), b = Number(m[2]);
+    if (Number.isFinite(a) && Number.isFinite(b) && a > 0 && b > 0) {
+      return [clampDim(a), clampDim(b)];
+    }
+  }
+  // 2. Десятичный размер корпуса без mm: Oscilator_2.5x2.0
+  const decRe = /(?:^|[_-])(\d+\.\d+)X(\d+\.\d+)(?:$|[_-])/g;
+  while ((m = decRe.exec(p)) !== null) {
+    const prefix = p.slice(Math.max(0, m.index - 6), m.index + 1);
+    if (/(?:EP|P|LAYOUT)[_-]?$/.test(prefix)) continue;
+    const a = Number(m[1]), b = Number(m[2]);
+    if (Number.isFinite(a) && Number.isFinite(b) && a > 0 && b > 0) {
+      return [clampDim(a), clampDim(b)];
+    }
+  }
+  return null;
+}
+
 function classifyStyle(ref: string, pkg: string): StyleKey {
   const p = pkg.toUpperCase();
   const r = ref.toUpperCase();
@@ -237,7 +281,7 @@ function classifyStyle(ref: string, pkg: string): StyleKey {
   }
   if (/^(LED|LD\d)/.test(r) || /LED/.test(p)) return 'led';
   if (/^D\d/.test(r) || /(SOD|DO-|SMA|SMB|SMC)/.test(p)) return 'diode';
-  if (/^(U\d|IC\d|Q\d|Y\d|X\d)/.test(r) || /(SOIC|SSOP|TSSOP|MSOP|QFN|DFN|TQFP|LQFP|QFP|BGA|LGA|SOT|DIP|SOP)/.test(p)) {
+  if (/^(U\d|IC\d|Q\d|Y\d|X\d)/.test(r) || /(SOIC|SSOP|TSSOP|MSOP|QFN|DFN|WSON|X2SON|WLCSP|TQFP|LQFP|QFP|BGA|LGA|SOT|DIP|SOP)/.test(p)) {
     return 'ic';
   }
   if (/^C\d/.test(r) || /CAP/.test(p)) return 'cap';
@@ -247,22 +291,27 @@ function classifyStyle(ref: string, pkg: string): StyleKey {
 
 function estimateSize(pkg: string, style: StyleKey): [number, number, number] {
   const p = pkg.toUpperCase();
+  // Сначала проверяем явные размеры корпуса в имени футпринта (напр. 1.934x2.434mm, 9.0x13.0mm, 2.5x2.0)
+  const explicit = extractExplicitBodyMm(p);
+  if (explicit) return [explicit[0], explicit[1], heightForPackage(p, style)];
+
   const chip = p.match(/(?:^|[^0-9])(01005|0201|0402|0603|0805|1206|1210|2010|2512)(?:$|[^0-9])/);
   if (chip) {
     const [l, w, h] = CHIP_SIZES[chip[1]];
     return [l, w, style === 'cap' ? h * 1.25 : style === 'led' ? h * 1.3 : h];
   }
+  if (/0404/.test(p) && style === 'led') return [1.0, 1.0, 0.5];
   const bga = p.match(/(?:BGA|LGA)[-_]?(\d{2,3})/);
   if (bga) {
     const pins = Number(bga[1]);
-    const side = Math.max(4, Math.min(26, Math.round(Math.sqrt(pins) * 0.9)));
-    return [side, side, 1.35];
+    const side = Math.max(3.5, Math.min(24, Math.sqrt(pins) * 0.7));
+    return [side, side, 1.2];
   }
-  const qfn = p.match(/(?:QFN|DFN)[-_]?(\d{1,3})/);
+  const qfn = p.match(/(?:QFN|DFN|WSON|X2SON)[-_]?(\d{1,3})/);
   if (qfn) {
     const pins = Number(qfn[1]);
-    const side = Math.max(2.0, Math.min(12, pins * 0.14 + 1.0));
-    return [side, side, 0.85];
+    const side = Math.max(1.0, Math.min(12, pins * 0.14 + 0.8));
+    return [side, side, heightForPackage(p, style)];
   }
   const qfp = p.match(/(?:T?QFP|LQFP)[-_]?(\d{2,3})/);
   if (qfp) {
@@ -279,6 +328,7 @@ function estimateSize(pkg: string, style: StyleKey): [number, number, number] {
   if (/SOT[-_]?223/.test(p)) return [6.5, 3.5, 1.6];
   if (/SOT[-_]?89/.test(p)) return [4.5, 2.5, 1.5];
   if (/SOT[-_]?23/.test(p)) return [2.9, 1.6, 1.1];
+  if (/USB.*MICRO[-_]?B|MICRO[-_]?USB/.test(p)) return [7.5, 5.4, 2.6];
   if (/USB/.test(p)) return [9.0, 7.3, 3.2];
   const hdr = p.match(/(\d{1,2})X(\d{1,2})/);
   if (style === 'conn' && hdr) {
@@ -286,7 +336,7 @@ function estimateSize(pkg: string, style: StyleKey): [number, number, number] {
     return [Math.max(2.5, a * 2.54), Math.max(2.5, b * 2.54), 6.0];
   }
   if (style === 'conn') return [5.0, 3.0, 3.5];
-  if (style === 'ic') return [4.0, 4.0, 1.1];
+  if (style === 'ic') return [3.0, 3.0, 0.9];
   return [1.6, 0.8, 0.6];
 }
 
@@ -298,8 +348,9 @@ export function buildCplGroup(
 ): BuiltCpl {
   const group = new THREE.Group();
   const disposables: { dispose: () => void }[] = [];
+  const physicalItems = items.filter((it) => !isNonPhysicalPart(it.ref, it.pkg));
   const buckets = new Map<StyleKey, CplComponent[]>();
-  for (const it of items) {
+  for (const it of physicalItems) {
     const k = classifyStyle(it.ref, it.pkg);
     let list = buckets.get(k);
     if (!list) { list = []; buckets.set(k, list); }
@@ -350,7 +401,7 @@ export function buildCplGroup(
 
   return {
     group,
-    count: items.length,
+    count: physicalItems.length,
     pickInfo: (mesh, instanceId) => {
       const list = meshItems.get(mesh);
       if (!list || instanceId < 0 || instanceId >= list.length) return null;

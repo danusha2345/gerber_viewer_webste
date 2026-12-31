@@ -105,7 +105,45 @@ Units: inches
   assert.ok(bigBuilt.group.children.length <= 7, `слишком много draw calls: ${bigBuilt.group.children.length}`);
   bigBuilt.dispose();
 
-  console.log('OK: parseCpl (KiCad/JLCPCB/Altium/units) + buildCplGroup (InstancedMesh, pickInfo, 2000 parts)');
+  // 6. Регрессии точного определения размеров корпусов (OrangeCrab r0.2) и пропуска нефизических меток
+  const sizeCases = [
+    { ref: 'U1', pkg: 'WLCSP-20_1.934x2.434mm_Layout4x5_P0.4mm', want: [1.934, 2.434] },
+    { ref: 'U10', pkg: 'Texas_X2SON-4_1x1mm_P0.65mm', want: [1.0, 1.0] },
+    { ref: 'U8', pkg: 'WSON-10-1EP_2x2mm_P0.4mm', want: [2.0, 2.0] },
+    { ref: 'U4', pkg: 'BGA-96_9.0x13.0mm_Layout2x3x16_P0.8mm', want: [9.0, 13.0] },
+    { ref: 'U5', pkg: 'QFN-16-1EP_3x3mm_P0.5mm_EP1.75x1.75mm', want: [3.0, 3.0] },
+    { ref: 'OSC1', pkg: 'Oscilator_2.5x2.0', want: [2.5, 2.0] },
+    { ref: 'C2', pkg: 'C_0201_0603Metric', want: [0.6, 0.3] },
+    { ref: 'FID2', pkg: 'Fiducial_0.75mm_Mask1.5mm', skip: true },
+    { ref: 'MH1', pkg: 'MountingHole_2.2mm', skip: true },
+    { ref: 'TP3', pkg: 'TestPoint_Pad_D1.0mm', skip: true },
+  ];
+  const sItems = sizeCases.map((c, i) => ({
+    ref: c.ref, val: 'X', pkg: c.pkg, xMm: i * 15, yMm: 0, rotDeg: 0, side: 'top',
+  }));
+  const sBuilt = buildCplGroup(THREE, sItems, board);
+  assert.equal(sBuilt.count, sizeCases.filter((c) => !c.skip).length, 'fiducial/MH/TP должны быть исключены');
+  const mat = new THREE.Matrix4();
+  const pos = new THREE.Vector3();
+  const quat = new THREE.Quaternion();
+  const scl = new THREE.Vector3();
+  const foundRefs = new Set();
+  for (const child of sBuilt.group.children) {
+    for (let i = 0; i < child.count; i++) {
+      const info = sBuilt.pickInfo(child, i);
+      foundRefs.add(info.ref);
+      const tc = sizeCases.find((c) => c.ref === info.ref);
+      assert.ok(!tc.skip, `${info.ref} не должен рендериться`);
+      child.getMatrixAt(i, mat);
+      mat.decompose(pos, quat, scl);
+      assert.ok(Math.abs(scl.x - tc.want[0]) < 1e-4 && Math.abs(scl.y - tc.want[1]) < 1e-4,
+        `${info.ref} (${info.pkg}): ожидалось ${tc.want.join('×')}, получено ${scl.x.toFixed(3)}×${scl.y.toFixed(3)}`);
+    }
+  }
+  assert.equal(foundRefs.size, sBuilt.count);
+  sBuilt.dispose();
+
+  console.log('OK: parseCpl (KiCad/JLCPCB/Altium/units) + buildCplGroup (InstancedMesh, pickInfo, explicit dims, fiducial skip, 2000 parts)');
 } finally {
   rmSync(tmpDir, { recursive: true, force: true });
 }

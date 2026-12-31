@@ -55,7 +55,7 @@ interface BoardPoint { bx: number; by: number; wx: number; wz: number; }
 // пан/зум меняют ТОЛЬКО матрицу камеры → 60 fps, идеальная резкость на любом масштабе,
 // ноль перерисовок геометрии (в отличие от SVG, где смена viewBox перерисовывала всё).
 // Кадры рисуются ПО ТРЕБОВАНИЮ (движение камеры/смена фона/слоёв) — без нагрузки в простое.
-interface ExtraOption { path: string; name: string; ext: string; kind: 'model' | 'cpl'; size: number; }
+interface ExtraOption { path: string; name: string; ext: string; kind: 'model' | 'cpl' | 'cpl-all'; size: number; }
 type ScalePreset = 'auto' | '1' | '2.54' | '1000';
 
 export function ViewerGL({
@@ -114,7 +114,8 @@ export function ViewerGL({
   measureRef.current = measure;
 
   // === 3D модели деталей и Pick-and-Place (CPL) ===
-  // Порядок автозагрузки: сначала мгновенный CPL (top перед bottom), затем лёгкие меши, тяжёлый STEP в конце.
+  // Порядок автозагрузки: объединённый CPL (если >1 файла), затем отдельные CPL (top перед bottom),
+  // затем лёгкие меши, тяжёлый STEP в конце.
   const extraItems = useMemo<ExtraOption[]>(() => {
     const cpls: ExtraOption[] = (extras?.cpl ?? []).map((c) => {
       const dot = c.name.lastIndexOf('.');
@@ -122,6 +123,9 @@ export function ViewerGL({
       return { path: c.path, name: c.name, ext, kind: 'cpl', size: c.size };
     });
     cpls.sort((a, b) => Number(/bot/i.test(a.name)) - Number(/bot/i.test(b.name)));
+    const allCpl: ExtraOption[] = cpls.length > 1
+      ? [{ path: '__all_cpl__', name: translate(locale, 'models.allCpl'), ext: 'pos', kind: 'cpl-all', size: cpls.reduce((s, c) => s + c.size, 0) }]
+      : [];
     const light: ExtraOption[] = [];
     const heavy: ExtraOption[] = [];
     for (const m of extras?.models ?? []) {
@@ -129,8 +133,8 @@ export function ViewerGL({
       if (m.ext === 'step' || m.ext === 'stp') heavy.push(opt);
       else light.push(opt);
     }
-    return [...cpls, ...light, ...heavy];
-  }, [extras]);
+    return [...allCpl, ...cpls, ...light, ...heavy];
+  }, [extras, locale]);
   const [modelsOpen, setModelsOpen] = useState(false);
   const [modelLoading, setModelLoading] = useState(false);
   const [modelProgress, setModelProgress] = useState('');
@@ -146,7 +150,6 @@ export function ViewerGL({
   const [modelRotZ, setModelRotZ] = useState(0);
   const [modelZOffset, setModelZOffset] = useState(0);
   const [modelFlipY, setModelFlipY] = useState(false);
-  const autoTriedRef = useRef(false);
   const modelReqIdRef = useRef(0);
 
   const applyModelProps = (
@@ -273,13 +276,36 @@ export function ViewerGL({
     setModelProgress(translate(localeRef.current, 'models.loading'));
     const reqId = ++modelReqIdRef.current;
     try {
-      if (opt.kind === 'cpl') {
-        if (!onLoadExtraText) return;
+      if (opt.kind === 'cpl-all') {
+        if (!onLoadExtraText || !extras?.cpl.length) { setModelLoading(false); setModelProgress(''); return; }
+        const THREE = threeRef.current;
+        if (!THREE || !modelsRootRef.current) { setModelLoading(false); setModelProgress(''); return; }
+        const texts = await Promise.all(extras.cpl.map((c) => onLoadExtraText(c.path)));
+        if (reqId !== modelReqIdRef.current) return;
+        const { buildCplGroup, parseCpl } = await import('../core/cpl');
+        if (reqId !== modelReqIdRef.current) return;
+        const items = texts.flatMap((txt) => parseCpl(txt));
+        if (!items.length) throw new Error('No CPL components found');
+        const built = buildCplGroup(THREE, items, getBoardInfo(), { flipY: false });
+        const loaded: LoadedModel3D = {
+          group: built.group,
+          dispose: built.dispose,
+          autoScale: 1,
+          kind: 'cpl',
+          count: built.count,
+          pickInfo: built.pickInfo,
+          cplItems: items,
+        };
+        mountLoadedModel(loaded, opt.name);
+        setModelProgress('');
+        setModelLoading(false);
+      } else if (opt.kind === 'cpl') {
+        if (!onLoadExtraText) { setModelLoading(false); setModelProgress(''); return; }
         const text = await onLoadExtraText(opt.path);
         if (reqId !== modelReqIdRef.current) return;
         await loadModelFromInput({ name: opt.name, ext: opt.ext, text });
       } else {
-        if (!onLoadExtraBytes) return;
+        if (!onLoadExtraBytes) { setModelLoading(false); setModelProgress(''); return; }
         const bytes = await onLoadExtraBytes(opt.path);
         if (reqId !== modelReqIdRef.current) return;
         await loadModelFromInput({ name: opt.name, ext: opt.ext, bytes });
@@ -343,15 +369,16 @@ export function ViewerGL({
     applyModelProps(loadedModelRef.current, modelVisible, modelOpacity, modelScale, modelRotX, modelRotZ, modelZOffset);
   }, [modelVisible, modelOpacity, modelScale, modelRotX, modelRotZ, modelZOffset]);
 
-  const toggleModelsPanel = () => {
-    setModelsOpen((prev) => {
-      const next = !prev;
-      if (next && !autoTriedRef.current && !loadedModelRef.current && extraItems.length > 0 && !modelLoading) {
-        autoTriedRef.current = true;
-        void loadExtra(extraItems[0]);
-      }
-      return next;
-    });
+  const toggleModelsVisible = () => {
+    if (loadedModelRef.current) {
+      setModelVisible((v) => !v);
+      return;
+    }
+    if (extraItems.length > 0) {
+      if (!modelLoading) void loadExtra(extraItems[0]);
+      return;
+    }
+    setModelsOpen((v) => !v);
   };
 
   useEffect(() => { apiRef.current?.setBg(BG[bg]); }, [bg]);
@@ -913,9 +940,14 @@ export function ViewerGL({
             </div>
           </>
         )}
-        <button class={modelsOpen || (loadedMeta != null && modelVisible) ? 'on' : ''} title={t('models.btnTitle')} aria-pressed={modelsOpen} onClick={toggleModelsPanel}>
-          {t('models.btn')}{extraItems.length > 0 ? ` (${extraItems.length})` : ''}
-        </button>
+        <div class="seg">
+          <button class={loadedMeta != null && modelVisible ? 'on' : ''} title={t('models.btnTitle')}
+            aria-pressed={Boolean(loadedMeta != null && modelVisible)} onClick={toggleModelsVisible}>
+            {t('models.btn')}
+          </button>
+          <button class={modelsOpen ? 'on' : ''} title={t('models.btnTitle')}
+            aria-label={t('models.btn')} aria-pressed={modelsOpen} onClick={() => setModelsOpen((v) => !v)}>▾</button>
+        </div>
         <button class={xray ? 'on' : ''} title={t('viewer.xrayTitle')} aria-pressed={xray} onClick={() => setXray((v) => !v)}>{t('viewer.xray')}</button>
         <div class="seg" title={t('viewer.bgTitle')}>
           <button class={bg === 'graphite' ? 'on' : ''} onClick={() => setBg('graphite')}>{t('viewer.bgGraphite')}</button>

@@ -125,6 +125,7 @@ const RU = {
   'models.reset': 'Сброс',
   'models.clear': 'Убрать',
   'models.count': 'Деталей: {count}',
+  'models.allCpl': 'Все CPL (Верх + Низ)',
   'models.none': 'В архиве нет 3D/CPL — загрузите файл кнопкой выше',
 
   'layerType.copper': 'Медь',
@@ -261,6 +262,7 @@ const EN: Record<TranslationKey, string> = {
   'models.reset': 'Reset',
   'models.clear': 'Clear',
   'models.count': 'Parts: {count}',
+  'models.allCpl': 'All CPL (Top + Bottom)',
   'models.none': 'No 3D/CPL files in archive — upload one above',
 
   'layerType.copper': 'Copper',
@@ -395,6 +397,7 @@ const ZH: Record<TranslationKey, string> = {
   'models.reset': '重置',
   'models.clear': '清除',
   'models.count': '元件数：{count}',
+  'models.allCpl': '全部 CPL (顶面 + 底面)',
   'models.none': '压缩包中无 3D/CPL 文件 — 请点击上方按钮上传',
 
   'layerType.copper': '铜箔',

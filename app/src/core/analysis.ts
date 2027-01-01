@@ -67,6 +67,7 @@ function fixAllegroSides(layers: UnzipLayer[]): void {
   if (series.length < 2) return;
   const ns = series.map((x) => parseInt(x.m[1], 10));
   const min = Math.min(...ns), max = Math.max(...ns);
+  if (min === max) return;
   for (const x of series) {
     const n = parseInt(x.m[1], 10);
     if (x.l.detection.source !== 'filename') continue;

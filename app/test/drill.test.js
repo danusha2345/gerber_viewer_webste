@@ -107,6 +107,15 @@ try {
       near(info.minDrillMm, 0.8);
       expectPositions(info, [[1, 2]]);
     }],
+    ['KiCad FORMAT={3:3/.../tz}: TZ = trailing zeros kept (без ×100 смещения)', async () => {
+      const info = await parseDrillFile(drill('X1000Y2000', ';FORMAT={3:3/ absolute / metric / tz}\nMETRIC', 'T01C0.3'));
+      near(info.minDrillMm, 0.3);
+      expectPositions(info, [[1, 2, 0.3]]);
+    }],
+    ['G85 пазы учитываются в minDrillMm', async () => {
+      const info = await parseDrillFile(drill('X1000Y1000G85X5000Y1000', 'METRIC,TZ', 'T01C0.8'));
+      near(info.minDrillMm, 0.8);
+    }],
   ];
   let failures = 0;
   for (const [name, run] of cases) {

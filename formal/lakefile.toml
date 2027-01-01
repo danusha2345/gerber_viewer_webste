@@ -1,0 +1,6 @@
+name = "gerber-verify"
+version = "0.1.0"
+defaultTargets = ["GerberVerify"]
+
+[[lean_lib]]
+name = "GerberVerify"

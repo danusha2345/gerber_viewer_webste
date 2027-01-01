@@ -21,3 +21,6 @@ __pycache__/
 # сборка desktop (.exe)
 desktop/target/
 *.exe
+
+# Lean 4 build cache
+formal/.lake/

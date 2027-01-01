@@ -75,6 +75,20 @@ export { classifyFiles, analyzeBoard } from './analysis';`,
   assert.equal(clamped.ph, 4000);
   assert.ok(near(clamped.effDpi, 8000 / (400 / 25.4), 0.05), `effDpi=${clamped.effDpi}`);
 
+  // 4b. Некорректный/отрицательный viewBox и нулевой dpi не дают отрицательных размеров
+  const negDim = computePngDimensions('<svg viewBox="0 0 -10000 -5000" width="10mm"></svg>', 1200);
+  assert.ok(negDim.wmm > 0 && negDim.hmm > 0);
+  assert.ok(negDim.pw >= 1 && negDim.pw <= 8000);
+  assert.ok(negDim.ph >= 1 && negDim.ph <= 8000);
+  assert.ok(negDim.effDpi > 0);
+
+  // 4c. Дубликаты Allegro lyr1.art в разных подпапках не назначают оба слоя на top
+  const dupAllegro = classifyFiles([
+    { path: 'a/board_lyr1.art', text: '%FSLAX24Y24*%\n%MOMM*%\n%ADD10C,0.1*%\n' },
+    { path: 'b/board_lyr1.art', text: '%FSLAX24Y24*%\n%MOMM*%\n%ADD10C,0.1*%\n' },
+  ]);
+  assert.ok(dupAllegro.layers.every((l) => l.detection.side === 'inner'));
+
   // 5. Реальные архивы: orcad_rs232.zip и hellboard_geda.zip
   for (const zipName of ['orcad_rs232.zip', 'hellboard_geda.zip']) {
     const zip = await JSZip.loadAsync(await readFile(path.join(dataDir, zipName)));

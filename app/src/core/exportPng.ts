@@ -22,14 +22,17 @@ export function computePngDimensions(svg: string, dpi = DEFAULT_DPI, units?: 'mm
     if (um) resolvedUnits = um[1].toLowerCase() === 'in' ? 'in' : 'mm';
   }
   const unitScale = resolvedUnits === 'in' ? 25.4 : 1;
-  const wmm = ((vb[2] || 100000) / 1000) * unitScale; // pcb-stackup рисует в 1000× единиц платы
-  const hmm = ((vb[3] || 80000) / 1000) * unitScale;
+  const rawW = Number.isFinite(vb[2]) && vb[2] > 0 ? vb[2] : 100000;
+  const rawH = Number.isFinite(vb[3]) && vb[3] > 0 ? vb[3] : 80000;
+  const wmm = (rawW / 1000) * unitScale; // pcb-stackup рисует в 1000× единиц платы
+  const hmm = (rawH / 1000) * unitScale;
+  const safeDpi = Number.isFinite(dpi) && dpi > 0 ? dpi : DEFAULT_DPI;
 
-  let pxPerMm = dpi / 25.4;
-  let pw = Math.round(wmm * pxPerMm);
-  let ph = Math.round(hmm * pxPerMm);
+  let pxPerMm = safeDpi / 25.4;
+  let pw = Math.max(1, Math.round(wmm * pxPerMm));
+  let ph = Math.max(1, Math.round(hmm * pxPerMm));
   const k = Math.min(1, MAX_SIDE / Math.max(pw, ph, 1)); // ужать, если упёрлись в потолок
-  if (k < 1) { pw = Math.round(pw * k); ph = Math.round(ph * k); pxPerMm *= k; }
+  if (k < 1) { pw = Math.max(1, Math.round(pw * k)); ph = Math.max(1, Math.round(ph * k)); pxPerMm *= k; }
   const effDpi = pxPerMm * 25.4;
 
   return { wmm, hmm, pw, ph, effDpi };

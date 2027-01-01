@@ -173,6 +173,14 @@ R20,R0402,底层,180,20.0mm,10.0mm,4.7k`;
   const rNoSideBottom = parseCpl(`Ref,Val,Package,PosX,PosY,Rot\nC1,100nF,0402,1,2,0`, { filename: 'proj-bottom-pos.csv' });
   assert.equal(rNoSideBottom[0].side, 'bottom');
 
+  const rRobotTop = parseCpl(`Ref,Val,Package,PosX,PosY,Rot\nU1,MCU,QFN-32,10,20,0`, { filename: 'robot_cpl.csv' });
+  assert.equal(rRobotTop[0].side, 'top', 'подстрока bot в robot_cpl.csv не должна давать bottom');
+
+  const rMils = parseCpl(`Designator,Mid X,Mid Y,Rotation\nU1,100mils,200mil,0`);
+  assert.equal(rMils.length, 1);
+  assert.ok(Math.abs(rMils[0].xMm - 2.54) < 1e-6);
+  assert.ok(Math.abs(rMils[0].yMm - 5.08) < 1e-6);
+
   const duped = dedupeCpl([
     { ref: 'R1', val: '10k', pkg: '', xMm: 1, yMm: 2, rotDeg: 0, side: 'top' },
     { ref: 'r1', val: '10k', pkg: '0603', xMm: 1, yMm: 2, rotDeg: 0, side: 'top' },

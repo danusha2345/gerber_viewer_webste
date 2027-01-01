@@ -103,12 +103,12 @@ function detectDelim(line: string): Delim {
 function parseLengthMm(raw: string | undefined, defaultScale = 1): number {
   if (!raw) return NaN;
   const s = raw.trim().replace(/^["']|["']$/g, '').trim();
-  const m = s.match(/^([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)\s*(mm|mil|in|"|inch|inches|cm|um|µm)?$/i);
+  const m = s.match(/^([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)\s*(mm|mils?|in|"|inch|inches|cm|um|µm)?$/i);
   if (!m) return NaN;
   const v = Number(m[1]);
   if (!Number.isFinite(v)) return NaN;
   const unit = (m[2] ?? '').toLowerCase();
-  if (unit === 'mil') return v * 0.0254;
+  if (unit === 'mil' || unit === 'mils') return v * 0.0254;
   if (unit === 'in' || unit === '"' || unit === 'inch' || unit === 'inches') return v * 25.4;
   if (unit === 'cm') return v * 10;
   if (unit === 'um' || unit === 'µm') return v * 0.001;
@@ -201,7 +201,7 @@ export function parseCpl(text: string, opts?: { filename?: string }): CplCompone
   const clean = text.replace(/^\uFEFF/, '');
   const lines = clean.split(/\r?\n/);
   const fname = (opts?.filename ?? '').toLowerCase();
-  const defaultSide: 'top' | 'bottom' = /(?:bottom|bot|\.mnb$)/i.test(fname) ? 'bottom' : 'top';
+  const defaultSide: 'top' | 'bottom' = /(?:(?:^|[^a-z0-9])(?:bottom|bot)(?:$|[^a-z0-9])|\.mnb$)/i.test(fname) ? 'bottom' : 'top';
   let unitHint = 1;
   let headerIdx = -1;
   let delim: Delim = ',';

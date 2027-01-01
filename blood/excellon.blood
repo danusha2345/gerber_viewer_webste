@@ -1,0 +1,347 @@
+namespace gerber_blood
+
+priv fn pow10_f64(exp: u64) -> f64 {
+    let r: f64 = 1.0
+    for _ in 0..exp { r = r * 10.0 }
+    r
+}
+
+priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+priv fn is_all_zeros(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() {
+        if s.byte(i) != '0' { return false }
+    }
+    true
+}
+
+priv fn parse_excellon_coord(raw: str, leading: u64, trailing: u64, suppress_leading: bool) -> Option<f64> {
+    if raw.is_empty() { return .None }
+    if raw.contains(".") {
+        return (try std.num.parse_f64(raw)).ok()
+    }
+    let neg = false
+    let start: u64 = 0
+    if raw.byte(0) == '-' {
+        neg = true
+        start = 1
+    } else if raw.byte(0) == '+' {
+        start = 1
+    }
+    let digits = raw[start..raw.len()]
+    if digits.is_empty() { return .None }
+    let total = leading + trailing
+    let val_f = if suppress_leading {
+        // Leading zeros suppressed (LZ -> TZ in some conventions; pad left with zeros -> simply divide by 10^trailing)
+        let n = (try std.num.parse_u64(digits)).ok() ?? return .None
+        n.to_f64() / pow10_f64(trailing)
+    } else {
+        // Trailing zeros suppressed: pad right up to total digits, then divide by 10^trailing
+        let n = (try std.num.parse_u64(digits)).ok() ?? return .None
+        let padded_f = if digits.len() < total {
+            n.to_f64() * pow10_f64(total - digits.len())
+        } else {
+            n.to_f64()
+        }
+        padded_f / pow10_f64(trailing)
+    }
+    .Some(if neg { -val_f } else { val_f })
+}
+
+priv fn parse_file_format_comment(line: str) -> Option<(u64, u64)> {
+    let low = std.text.ascii_lower_str(line)
+    let idx = low.find("file_format") ?? return .None
+    let rest = line[(idx + 11)..line.len()]
+    let eq = rest.find("=") ?? return .None
+    let after = rest[(eq + 1)..rest.len()].trim()
+    let colon = after.find(":") ?? return .None
+    let a_str = after[0..colon].trim()
+    let b_rest = after[(colon + 1)..after.len()].trim()
+    let end: u64 = 0
+    while end < b_rest.len() && is_digit(b_rest.byte(end)) { end += 1 }
+    if end == 0 { return .None }
+    let l = (try std.num.parse_u64(a_str)).ok() ?? return .None
+    let t = (try std.num.parse_u64(b_rest[0..end])).ok() ?? return .None
+    .Some((l, t))
+}
+
+priv fn parse_kicad_format_comment(line: str) -> Option<(u64, u64, bool)> {
+    // ;FORMAT={3:3/ absolute / metric / decimal} or keep_zeros / suppress_leading / suppress_trailing
+    let low = std.text.ascii_lower_str(line)
+    let idx = low.find("format") ?? return .None
+    let rest = low[(idx + 6)..low.len()]
+    let brace = rest.find("{") ?? return .None
+    let inside = rest[(brace + 1)..rest.len()]
+    let colon = inside.find(":") ?? return .None
+    let a_str = inside[0..colon].trim()
+    let b_rest = inside[(colon + 1)..inside.len()].trim()
+    let end: u64 = 0
+    while end < b_rest.len() && is_digit(b_rest.byte(end)) { end += 1 }
+    if end == 0 { return .None }
+    let l = (try std.num.parse_u64(a_str)).ok() ?? return .None
+    let t = (try std.num.parse_u64(b_rest[0..end])).ok() ?? return .None
+    let suppress_leading = !inside.contains("suppress_trailing") && !inside.contains("tz")
+    .Some((l, t, suppress_leading))
+}
+
+priv fn extract_xy(s: str) -> (Option<str>, Option<str>) {
+    let x_str: Option<str> = .None
+    let y_str: Option<str> = .None
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 'X' || b == 'Y' {
+            i += 1
+            let start = i
+            if i < s.len() && (s.byte(i) == '-' || s.byte(i) == '+') { i += 1 }
+            while i < s.len() && (is_digit(s.byte(i)) || s.byte(i) == '.') { i += 1 }
+            if i > start {
+                let tok = s[start..i].clone()
+                if b == 'X' { x_str = .Some(move tok) } else { y_str = .Some(move tok) }
+            }
+        } else {
+            i += 1
+        }
+    }
+    (move x_str, move y_str)
+}
+
+priv fn parse_tool_line(line: str) -> Option<(str, Option<f64>)> {
+    if line.is_empty() || (line.byte(0) != 'T' && line.byte(0) != 't') { return .None }
+    let i: u64 = 1
+    while i < line.len() && is_digit(line.byte(i)) { i += 1 }
+    if i == 1 { return .None }
+    let code = line[1..i].clone()
+    let rest = line[i..line.len()]
+    let c_idx = rest.find("C") ?? rest.find("c") ?? return .Some((move code, .None))
+    let j = c_idx + 1
+    let start = j
+    while j < rest.len() && (is_digit(rest.byte(j)) || rest.byte(j) == '.') { j += 1 }
+    if j == start { return .Some((move code, .None)) }
+    let dia = (try std.num.parse_f64(rest[start..j])).ok()
+    .Some((move code, dia))
+}
+
+/// Parse one Excellon/XNC drill file into DrillInfo (dimensions normalized to mm).
+pub fn parse_drill_file(content: str) -> DrillInfo {
+    // Pass 1: find max raw tool diameter for fallback unit detection
+    let max_raw_dia: f64 = 0.0
+    for raw_line in content.lines() {
+        let line = raw_line.trim()
+        if parse_tool_line(line) is .Some(pair) {
+            if pair.1 is .Some(d) {
+                if d > max_raw_dia { max_raw_dia = d }
+            }
+        }
+    }
+
+    let initial_units = resolve_drill_units(content, max_raw_dia)
+    let k: f64 = if initial_units == "in" { 25.4 } else { 1.0 }
+    let leading: u64 = if initial_units == "in" { 2 } else { 3 }
+    let trailing: u64 = if initial_units == "in" { 4 } else { 3 }
+    // Default Excellon: TZ (leading zeros kept, trailing suppressed) for metric/inch unless LZ specified
+    let suppress_leading = true
+    if detect_drill_format(content) is .Some(fmt) {
+        leading = fmt.leading
+        trailing = fmt.trailing
+        suppress_leading = fmt.suppress_leading
+    }
+
+    let tools = Map.new<str, f64>()
+    let current_tool: Option<str> = .None
+    let incremental = false
+    let last_x: f64 = 0.0
+    let last_y: f64 = 0.0
+    let min_drill_mm: Option<f64> = .None
+    let positions: Vec<HolePos> = []
+    let slots: u64 = 0
+    let bbox = BBox.empty()
+    let in_header = false
+
+    for raw_line in content.lines() {
+        let line = raw_line.trim()
+        if line.is_empty() { continue }
+
+        if line.starts_with(";") {
+            if parse_file_format_comment(line) is .Some(ff) {
+                leading = ff.0
+                trailing = ff.1
+            }
+            if parse_kicad_format_comment(line) is .Some(kf) {
+                leading = kf.0
+                trailing = kf.1
+                suppress_leading = kf.2
+            }
+            let low_c = std.text.ascii_lower_str(line)
+            if low_c.contains("incremental") { incremental = true }
+            if low_c.contains("metric") && !low_c.contains("inch") { k = 1.0 }
+            if low_c.contains("inch") { k = 25.4 }
+            continue
+        }
+
+        let up = line
+        if up == "M48" { in_header = true; continue }
+        if up == "%" || up == "M95" { in_header = false; continue }
+        if up == "M30" || up == "M00" { break }
+        if up.starts_with("METRIC") {
+            k = 1.0
+            if up.contains("LZ") { suppress_leading = false }
+            if up.contains("TZ") { suppress_leading = true }
+            continue
+        }
+        if up.starts_with("INCH") {
+            k = 25.4
+            if up.contains("LZ") { suppress_leading = false }
+            if up.contains("TZ") { suppress_leading = true }
+            continue
+        }
+        if up == "M71" { k = 1.0; continue }
+        if up == "M72" { k = 25.4; continue }
+        if up == "G90" { incremental = false; continue }
+        if up == "G91" { incremental = true; continue }
+        if up == "G05" || up.starts_with("FMAT") || up.starts_with("ICI") || up.starts_with("VER") {
+            continue
+        }
+        let drill_line = if up.starts_with("G05") { up[3..up.len()].trim() } else { up }
+
+        // Tool definition or selection
+        if parse_tool_line(up) is .Some(tp) {
+            let code = tp.0
+            if tp.1 is .Some(d) {
+                if d > 0.0 {
+                    tools.insert(code.clone(), d * k)
+                }
+            }
+            current_tool = .Some(move code)
+            continue
+        }
+
+        if in_header { continue }
+
+        // Slot: X...Y...G85X...Y...
+        if up.contains("G85") {
+            if (try up.split_once("G85")).ok() is .Some(sp) {
+                let p1 = extract_xy(sp.before)
+                if p1.0 is .Some(xs) {
+                    if parse_excellon_coord(xs, leading, trailing, suppress_leading) is .Some(v) {
+                        last_x = if incremental { last_x + v * k } else { v * k }
+                    }
+                }
+                if p1.1 is .Some(ys) {
+                    if parse_excellon_coord(ys, leading, trailing, suppress_leading) is .Some(v) {
+                        last_y = if incremental { last_y + v * k } else { v * k }
+                    }
+                }
+                bbox.include_point(last_x, last_y)
+                let p2 = extract_xy(sp.after)
+                if p2.0 is .Some(xs) {
+                    if parse_excellon_coord(xs, leading, trailing, suppress_leading) is .Some(v) {
+                        last_x = if incremental { last_x + v * k } else { v * k }
+                    }
+                }
+                if p2.1 is .Some(ys) {
+                    if parse_excellon_coord(ys, leading, trailing, suppress_leading) is .Some(v) {
+                        last_y = if incremental { last_y + v * k } else { v * k }
+                    }
+                }
+                bbox.include_point(last_x, last_y)
+                slots += 1
+            }
+            continue
+        }
+
+        // Skip routing moves G00/G01/G02/G03
+        if up.starts_with("G00") || up.starts_with("G01") || up.starts_with("G02") || up.starts_with("G03") {
+            let p = extract_xy(up)
+            if p.0 is .Some(xs) {
+                if parse_excellon_coord(xs, leading, trailing, suppress_leading) is .Some(v) {
+                    last_x = if incremental { last_x + v * k } else { v * k }
+                }
+            }
+            if p.1 is .Some(ys) {
+                if parse_excellon_coord(ys, leading, trailing, suppress_leading) is .Some(v) {
+                    last_y = if incremental { last_y + v * k } else { v * k }
+                }
+            }
+            continue
+        }
+
+        // Normal drill hit: X... / Y... (including G05X...Y...)
+        if drill_line.starts_with("X") || drill_line.starts_with("Y") {
+            let p = extract_xy(drill_line)
+            let has_coord = false
+            if p.0 is .Some(xs) {
+                if parse_excellon_coord(xs, leading, trailing, suppress_leading) is .Some(v) {
+                    last_x = if incremental { last_x + v * k } else { v * k }
+                    has_coord = true
+                }
+            }
+            if p.1 is .Some(ys) {
+                if parse_excellon_coord(ys, leading, trailing, suppress_leading) is .Some(v) {
+                    last_y = if incremental { last_y + v * k } else { v * k }
+                    has_coord = true
+                }
+            }
+            if has_coord {
+                // Skip T0 / T00 park without tool definition
+                let skip_park = false
+                let dia: f64 = 0.0
+                if current_tool is .Some(tc) {
+                    if tools.lookup(tc) is .Some(td) {
+                        dia = td
+                    } else if is_all_zeros(tc) {
+                        skip_park = true
+                    }
+                }
+                if !skip_park {
+                    positions.push(HolePos { x: last_x, y: last_y, d: dia })
+                    let r = dia / 2.0
+                    bbox.include_rect(last_x - r, last_y - r, last_x + r, last_y + r)
+                    if dia > 0.0 {
+                        if min_drill_mm is .Some(cur) {
+                            if dia < cur { min_drill_mm = .Some(dia) }
+                        } else {
+                            min_drill_mm = .Some(dia)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    DrillInfo {
+        min_drill_mm,
+        holes: positions.len(),
+        slots,
+        positions: move positions,
+        bbox,
+    }
+}
+
+pub fn aggregate_drill(contents: Vec<str>) -> DrillInfo {
+    let min_drill_mm: Option<f64> = .None
+    let total_slots: u64 = 0
+    let positions: Vec<HolePos> = []
+    let bbox = BBox.empty()
+    for c in contents {
+        let info = parse_drill_file(c)
+        total_slots += info.slots
+        bbox.merge(info.bbox)
+        for p in info.positions { positions.push(p) }
+        if info.min_drill_mm is .Some(d) {
+            if min_drill_mm is .Some(cur) {
+                if d < cur { min_drill_mm = .Some(d) }
+            } else {
+                min_drill_mm = .Some(d)
+            }
+        }
+    }
+    DrillInfo {
+        min_drill_mm,
+        holes: positions.len(),
+        slots: total_slots,
+        positions: move positions,
+        bbox,
+    }
+}

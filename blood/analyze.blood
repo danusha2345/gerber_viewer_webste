@@ -1,0 +1,147 @@
+namespace gerber_blood
+
+priv fn is_non_text_asset(path: str) -> bool {
+    let low = std.text.ascii_lower_str(path)
+    low.ends_with(".png") || low.ends_with(".jpg") || low.ends_with(".jpeg") ||
+    low.ends_with(".pdf") || low.ends_with(".step") || low.ends_with(".stp") ||
+    low.ends_with(".glb") || low.ends_with(".gltf") || low.ends_with(".stl") ||
+    low.ends_with(".obj") || low.ends_with(".wrl") || low.ends_with(".zip") ||
+    low.contains("__macosx/")
+}
+
+/// Analyze already-extracted archive entries.
+pub fn analyze_entries(move entries: Vec<ArchiveEntry>, render_svg: bool) -> AnalyzeResult {
+    let classified = classify_files(move entries)
+
+    let layers: Vec<LayerSummary> = []
+    let drill_texts: Vec<str> = []
+    let rendered_layers: Vec<RenderedLayer> = []
+
+    let outline_bbox = BBox.empty()
+    let fallback_bbox = BBox.empty()
+    let has_outline = false
+    let copper_count: u64 = 0
+    let unknown_names: Vec<str> = []
+    let order_idx: u64 = 0
+
+    for f in classified.files {
+        let det = f.detection
+        let enabled = det.layer_type != .Unknown && det.layer_type != .Drawing
+        layers.push(LayerSummary {
+            name: f.name.clone(),
+            detection: det,
+            enabled,
+            order: order_idx,
+        })
+        order_idx += 1
+
+        if det.layer_type == .Copper && enabled { copper_count += 1 }
+        if det.layer_type == .Outline { has_outline = true }
+        if det.cls == .Gerber && det.layer_type == .Unknown {
+            unknown_names.push(f.name.clone())
+        }
+
+        if det.cls == .Drill && enabled {
+            drill_texts.push(f.text.clone())
+        } else if det.cls == .Gerber {
+            let is_outer_or_outline = det.layer_type == .Outline ||
+                ((det.layer_type == .Copper || det.layer_type == .Soldermask || det.layer_type == .Silkscreen) &&
+                 (det.side == .Top || det.side == .Bottom))
+            let need_ops = render_svg && is_outer_or_outline
+            let parsed = parse_gerber(f.text, ParseOptions { record_ops: need_ops, centerline_bbox: det.layer_type == .Outline })
+            if det.layer_type == .Outline {
+                outline_bbox.merge(parsed.bbox)
+            } else if enabled {
+                fallback_bbox.merge(parsed.bbox)
+            }
+            if need_ops {
+                rendered_layers.push(RenderedLayer {
+                    layer_type: det.layer_type,
+                    side: det.side,
+                    parsed: move parsed,
+                })
+            }
+        }
+    }
+
+    let drill = aggregate_drill(drill_texts)
+    if !has_outline {
+        fallback_bbox.merge(drill.bbox)
+    }
+
+    let board_bbox = if outline_bbox.valid { outline_bbox } else { fallback_bbox }
+    let length_mm: Option<f64> = if board_bbox.valid { .Some(round2(board_bbox.width())) } else { .None }
+    let width_mm: Option<f64> = if board_bbox.valid { .Some(round2(board_bbox.height())) } else { .None }
+    let min_drill_mm: Option<f64> = if drill.min_drill_mm is .Some(d) { .Some(round3(d)) } else { .None }
+
+    let warnings: Vec<str> = []
+    if !has_outline {
+        warnings.push("Outline layer not found; dimensions estimated from layer bounding box.")
+    }
+    if drill.holes == 0 && drill.slots == 0 {
+        warnings.push("No Excellon drill holes found.")
+    }
+    if copper_count == 0 {
+        warnings.push("No copper layers detected.")
+    }
+    if !unknown_names.is_empty() {
+        let joined = std.text.join(unknown_names, ", ")
+        warnings.push("Unrecognized Gerber layers: $joined")
+    }
+    if length_mm.is_none() || width_mm.is_none() {
+        warnings.push("Could not compute board dimensions.")
+    }
+
+    let top_svg = if render_svg {
+        render_board_svg(rendered_layers, drill.positions, board_bbox, .Top)
+    } else {
+        ""
+    }
+    let bottom_svg = if render_svg {
+        render_board_svg(rendered_layers, drill.positions, board_bbox, .Bottom)
+    } else {
+        ""
+    }
+
+    let metrics = BoardMetrics {
+        length_mm,
+        width_mm,
+        layers_count: copper_count,
+        min_drill_mm,
+        hole_count: drill.holes,
+        slot_count: drill.slots,
+        from_outline: has_outline && outline_bbox.valid,
+    }
+
+    let report = AnalyzeReport {
+        metrics,
+        layers: move layers,
+        ignored_files: move classified.ignored,
+        warnings: move warnings,
+        bbox: board_bbox,
+    }
+
+    AnalyzeResult {
+        report: move report,
+        holes: move drill.positions,
+        top_svg: move top_svg,
+        bottom_svg: move bottom_svg,
+    }
+}
+
+/// Analyze a Gerber/Excellon ZIP archive from raw bytes.
+pub fn analyze_zip_bytes(data: [u8], render_svg: bool) -> AnalyzeResult fails { zip.Error } {
+    let opts = zip.Options.default()
+    let archive = zip.Archive.from_bytes_with(data, opts)?
+    let entries: Vec<ArchiveEntry> = []
+    let raw_entries = archive.entries()
+    for i in 0..raw_entries.len() {
+        let p = raw_entries[i].path
+        if p.ends_with("/") || is_non_text_asset(p) { continue }
+        let bytes = (try archive.bytes_at(i, opts)).ok() ?? continue
+        if (try std.text.from_utf8(bytes)).ok() is .Some(text) {
+            entries.push(ArchiveEntry { path: p.clone(), text: move text })
+        }
+    }
+    analyze_entries(move entries, render_svg)
+}

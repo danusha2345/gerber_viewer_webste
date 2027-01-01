@@ -1,9 +1,7 @@
 // Чистое ядро анализа архива (без Worker-обвязки): классификация файлов и
-// рендер+метрики. Используется воркером (pcb.worker.ts) и Node-тестами (test/metrics.test.js),
-// чтобы тест гонял ровно тот же код, что работает в браузере.
+// рендер+сверловка+метрики через Blood WASM (`gerber_blood.wasm`).
 import { detectFile } from './detect';
-import { aggregateDrill } from './parse';
-import { buildStackup, type RenderLayer } from './render';
+import { bloodAnalyzeMapped, type BloodMappedLayer } from './bloodWasm';
 import { computeMetrics } from './metrics';
 import type { AnalyzeResult, Detection, FileClass, LayerEntry, LayerSide, LayerType } from './types';
 
@@ -22,13 +20,11 @@ export interface MappingEntry {
 
 export interface ClassifiedArchive {
   layers: UnzipLayer[];
-  ignored: string[]; // файлы, не являющиеся gerber/drill (README/BOM и пр.)
+  ignored: string[];
   texts: Record<string, string>;
   dets: Record<string, Detection>;
 }
 
-/** Классифицировать распакованные файлы архива. Ключ — базовое имя; при коллизии
- *  (одинаковые имена в разных папках) — полный путь, иначе слои молча затирают друг друга. */
 export function classifyFiles(entries: { path: string; text: string }[]): ClassifiedArchive {
   const texts: Record<string, string> = {};
   const dets: Record<string, Detection> = {};
@@ -51,8 +47,6 @@ export function classifyFiles(entries: { path: string; text: string }[]): Classi
   return { layers, ignored, texts, dets };
 }
 
-// Legacy EKF-style l0.grb…lN.grb: l0 solder/bottom, l1 component/top, остальные inner.
-// Это low-confidence filename convention; X2 всегда авторитетнее имён.
 function fixNumberedSides(layers: UnzipLayer[]): void {
   const series = layers.map((l) => ({ l, m: l.name.match(/(?:^|\/)l(\d+)\.grb$/i) }))
     .filter((x): x is { l: UnzipLayer; m: RegExpMatchArray } => !!x.m && x.l.detection.type === 'copper');
@@ -66,8 +60,6 @@ function fixNumberedSides(layers: UnzipLayer[]): void {
   }
 }
 
-// Allegro lyrN.art: номер слоя известен, сторона — нет (per-file). По всей серии
-// минимальный N — top, максимальный — bottom, остальные inner.
 function fixAllegroSides(layers: UnzipLayer[]): void {
   const series = layers
     .map((l) => ({ l, m: l.name.toLowerCase().match(/lyr(\d+)\.art$/) }))
@@ -83,44 +75,34 @@ function fixAllegroSides(layers: UnzipLayer[]): void {
   }
 }
 
-/** Рендер pcb-stackup + сверловка + метрики по эффективному маппингу. */
+/** Рендер + сверловка + метрики в одном вызове Blood WASM. */
 export async function analyzeBoard(
   texts: Record<string, string>,
   dets: Record<string, Detection>,
   mapping: MappingEntry[],
   onProgress?: (msg: string) => void
 ): Promise<AnalyzeResult> {
-  onProgress?.('Рендер платы…');
+  onProgress?.('Анализ и рендер платы (Blood WASM)…');
 
-  // Контур ВСЕГДА в рендере (даже выключенный): он задаёт форму/габариты платы. Иначе при его
-  // переключении меняется bbox pcb-stackup (а с ним Y-флип-transform) → плата «скачет» в размере.
-  // Внутренние медные слои pcb-stackup не отображает в topSvg/bottomSvg: при наличии контура или
-  // внешних слоёв пропускаем их в рендере, чтобы не парсить 6–14+ тяжёлых внутренних файлов впустую
-  // (в computeMetrics ниже по-прежнему передаётся полный mapping).
-  const hasOuterOrOutline = mapping.some((m) =>
-    texts[m.name] != null && (m.type === 'outline' || (m.enabled && m.type !== 'unknown' && (m.side === 'top' || m.side === 'bottom')))
-  );
-  const forRender = mapping.filter((m) =>
-    texts[m.name] != null &&
-    (m.enabled || m.type === 'outline') &&
-    !(hasOuterOrOutline && m.type === 'copper' && m.side === 'inner')
-  );
-  const renderLayers: RenderLayer[] = forRender.map((m) => ({
-    name: m.name,
-    text: texts[m.name],
-    type: m.type,
-    side: m.side,
-  }));
-  const stackup = await buildStackup(renderLayers);
+  const wasmLayers: BloodMappedLayer[] = [];
+  for (const m of mapping) {
+    const text = texts[m.name];
+    if (text == null) continue;
+    wasmLayers.push({
+      name: m.name,
+      text,
+      layer_type: m.type,
+      side: m.side ?? 'none',
+      enabled: m.enabled,
+      cls: dets[m.name]?.class ?? 'gerber',
+    });
+  }
 
-  onProgress?.('Парсинг сверловки…');
-  // только включённые: выключение лишнего drill-файла (дубликат/репорт) должно убирать его из метрик
-  const drillTexts = mapping
-    .filter((m) => m.enabled && m.type === 'drill' && texts[m.name] != null)
-    .map((m) => texts[m.name]);
-  const drill = await aggregateDrill(drillTexts);
+  const out = await bloodAnalyzeMapped(wasmLayers);
+  const viewBox: [number, number, number, number] | null = out.has_view_box
+    ? [out.vb_x, out.vb_y, out.vb_w, out.vb_h]
+    : null;
 
-  // эффективные слои для метрик
   const layerEntries: LayerEntry[] = mapping.map((m) => ({
     name: m.name,
     detection: dets[m.name],
@@ -130,15 +112,20 @@ export async function analyzeBoard(
     enabled: m.enabled,
     order: m.order,
   }));
-  const { metrics, warnings } = computeMetrics(layerEntries, stackup, drill);
+
+  const { metrics, warnings } = computeMetrics(
+    layerEntries,
+    { topSvg: out.top_svg, bottomSvg: out.bottom_svg, viewBox, units: out.units },
+    { minDrillMm: out.metrics.min_drill_mm, holes: out.metrics.hole_count, positions: out.holes }
+  );
 
   return {
-    topSvg: stackup.topSvg,
-    bottomSvg: stackup.bottomSvg,
+    topSvg: out.top_svg,
+    bottomSvg: out.bottom_svg,
     metrics,
     warnings,
-    holes: drill.positions,
-    viewBox: stackup.viewBox,
-    units: stackup.units,
+    holes: out.holes,
+    viewBox,
+    units: out.units,
   };
 }

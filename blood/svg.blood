@@ -1,0 +1,266 @@
+namespace gerber_blood
+
+pub struct RenderedLayer {
+    pub layer_type: LayerType,
+    pub side: LayerSide,
+    pub parsed: ParsedGerber,
+}
+
+priv fn push_f2(mut out: std.bytes.Bytes, v: f64) {
+    out.push_str(fmt_f64_2(v))
+}
+
+priv fn emit_ops_svg(mut out: std.bytes.Bytes, ops: Vec<DrawOp>, color: str, clear_color: str, opacity: str, max_ops: u64) {
+    out.push_str("<g opacity=\"")
+    out.push_str(opacity)
+    out.push_str("\">\n")
+    let limit = std.num.min(ops.len(), max_ops)
+    for i in 0..limit {
+        match ops[i] {
+            .Line { x1, y1, x2, y2, width, dark } => {
+                let c = if dark { color } else { clear_color }
+                let sw = if width > 0.05 { width } else { 0.1 }
+                out.push_str("<line x1=\"")
+                push_f2(mut out, x1)
+                out.push_str("\" y1=\"")
+                push_f2(mut out, y1)
+                out.push_str("\" x2=\"")
+                push_f2(mut out, x2)
+                out.push_str("\" y2=\"")
+                push_f2(mut out, y2)
+                out.push_str("\" stroke=\"")
+                out.push_str(c)
+                out.push_str("\" stroke-width=\"")
+                push_f2(mut out, sw)
+                out.push_str("\" stroke-linecap=\"round\"/>\n")
+            },
+            .FlashCircle { x, y, d, dark } => {
+                let c = if dark { color } else { clear_color }
+                let r = if d > 0.04 { d / 2.0 } else { 0.05 }
+                out.push_str("<circle cx=\"")
+                push_f2(mut out, x)
+                out.push_str("\" cy=\"")
+                push_f2(mut out, y)
+                out.push_str("\" r=\"")
+                push_f2(mut out, r)
+                out.push_str("\" fill=\"")
+                out.push_str(c)
+                out.push_str("\"/>\n")
+            },
+            .FlashRect { x, y, w, h, dark } => {
+                let c = if dark { color } else { clear_color }
+                out.push_str("<rect x=\"")
+                push_f2(mut out, x - w / 2.0)
+                out.push_str("\" y=\"")
+                push_f2(mut out, y - h / 2.0)
+                out.push_str("\" width=\"")
+                push_f2(mut out, w)
+                out.push_str("\" height=\"")
+                push_f2(mut out, h)
+                out.push_str("\" fill=\"")
+                out.push_str(c)
+                out.push_str("\"/>\n")
+            },
+            .FlashOval { x, y, w, h, dark } => {
+                let c = if dark { color } else { clear_color }
+                let rad = std.f64.min(w, h) / 2.0
+                out.push_str("<rect x=\"")
+                push_f2(mut out, x - w / 2.0)
+                out.push_str("\" y=\"")
+                push_f2(mut out, y - h / 2.0)
+                out.push_str("\" width=\"")
+                push_f2(mut out, w)
+                out.push_str("\" height=\"")
+                push_f2(mut out, h)
+                out.push_str("\" rx=\"")
+                push_f2(mut out, rad)
+                out.push_str("\" ry=\"")
+                push_f2(mut out, rad)
+                out.push_str("\" fill=\"")
+                out.push_str(c)
+                out.push_str("\"/>\n")
+            },
+            .Region { pts, dark } => {
+                if pts.len() >= 3 {
+                    let c = if dark { color } else { clear_color }
+                    out.push_str("<polygon points=\"")
+                    for j in 0..pts.len() {
+                        if j > 0 { out.push_byte(' ') }
+                        push_f2(mut out, pts[j].x)
+                        out.push_byte(',')
+                        push_f2(mut out, pts[j].y)
+                    }
+                    out.push_str("\" fill=\"")
+                    out.push_str(c)
+                    out.push_str("\"/>\n")
+                }
+            },
+        }
+    }
+    out.push_str("</g>\n")
+}
+
+/// Render a Top or Bottom 2D SVG for the board using 1000x mm viewBox (pcb-stackup compatible).
+pub fn render_board_svg(layers: Vec<RenderedLayer>, holes: Vec<HolePos>, bbox: BBox, view_side: LayerSide) -> str {
+    if !bbox.valid {
+        return "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1000 1000\"></svg>"
+    }
+    let vx = bbox.min_x * 1000.0
+    let vy = -bbox.max_y * 1000.0
+    let vw = bbox.width() * 1000.0
+    let vh = bbox.height() * 1000.0
+
+    let out = std.bytes.Bytes.with_capacity(16384)
+    out.push_str("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"")
+    push_f2(mut out, vx)
+    out.push_byte(' ')
+    push_f2(mut out, vy)
+    out.push_byte(' ')
+    push_f2(mut out, vw)
+    out.push_byte(' ')
+    push_f2(mut out, vh)
+    out.push_str("\" width=\"")
+    push_f2(mut out, bbox.width())
+    out.push_str("mm\" height=\"")
+    push_f2(mut out, bbox.height())
+    out.push_str("mm\">\n")
+
+    // Flip Y so Gerber +Y points up; scale by 1000 so inner primitives stay in mm; mirror X on Bottom
+    if view_side == .Bottom {
+        let tx = (bbox.min_x + bbox.max_x) * 1000.0
+        out.push_str("<g transform=\"translate(")
+        push_f2(mut out, tx)
+        out.push_str(", 0) scale(-1000, -1000)\">\n")
+    } else {
+        out.push_str("<g transform=\"scale(1000, -1000)\">\n")
+    }
+
+    // FR4 substrate + green soldermask base
+    out.push_str("<rect class=\"pcb-fr4\" x=\"")
+    push_f2(mut out, bbox.min_x)
+    out.push_str("\" y=\"")
+    push_f2(mut out, bbox.min_y)
+    out.push_str("\" width=\"")
+    push_f2(mut out, bbox.width())
+    out.push_str("\" height=\"")
+    push_f2(mut out, bbox.height())
+    out.push_str("\" fill=\"#3e4248\"/>\n")
+
+    out.push_str("<rect class=\"pcb-substrate\" x=\"")
+    push_f2(mut out, bbox.min_x)
+    out.push_str("\" y=\"")
+    push_f2(mut out, bbox.min_y)
+    out.push_str("\" width=\"")
+    push_f2(mut out, bbox.width())
+    out.push_str("\" height=\"")
+    push_f2(mut out, bbox.height())
+    out.push_str("\" fill=\"rgba(18, 105, 52, 0.80)\"/>\n")
+
+    let max_ops: u64 = 25000
+
+    // 1. Copper under mask
+    for i in 0..layers.len() {
+        if layers[i].layer_type == .Copper && layers[i].side == view_side {
+            emit_ops_svg(mut out, layers[i].parsed.ops, "#9c6b30", "#3e4248", "0.95", max_ops)
+        }
+    }
+    // 2. Soldermask openings (ENIG gold pads)
+    for i in 0..layers.len() {
+        if layers[i].layer_type == .Soldermask && layers[i].side == view_side {
+            emit_ops_svg(mut out, layers[i].parsed.ops, "#e9c558", "#3e4248", "0.85", max_ops)
+        }
+    }
+    // 3. Solderpaste
+    for i in 0..layers.len() {
+        if layers[i].layer_type == .Solderpaste && layers[i].side == view_side {
+            emit_ops_svg(mut out, layers[i].parsed.ops, "#c0c0c0", "#3e4248", "0.80", max_ops)
+        }
+    }
+    // 4. Silkscreen
+    for i in 0..layers.len() {
+        if layers[i].layer_type == .Silkscreen && layers[i].side == view_side {
+            emit_ops_svg(mut out, layers[i].parsed.ops, "#f4f4f4", "#3e4248", "0.95", max_ops)
+        }
+    }
+    // 5. Outline
+    for i in 0..layers.len() {
+        if layers[i].layer_type == .Outline {
+            emit_ops_svg(mut out, layers[i].parsed.ops, "#1b1b1b", "#3e4248", "1.0", max_ops)
+        }
+    }
+    // 6. Drill holes
+    if !holes.is_empty() {
+        out.push_str("<g class=\"pcb-holes\">\n")
+        for h in holes {
+            let r = if h.d > 0.05 { h.d / 2.0 } else { 0.15 }
+            out.push_str("<circle cx=\"")
+            push_f2(mut out, h.x)
+            out.push_str("\" cy=\"")
+            push_f2(mut out, h.y)
+            out.push_str("\" r=\"")
+            push_f2(mut out, r)
+            out.push_str("\" fill=\"#121212\" stroke=\"#e9c558\" stroke-width=\"0.08\"/>\n")
+        }
+        out.push_str("</g>\n")
+    }
+
+    out.push_str("</g>\n</svg>\n")
+    out.to_str() ?? ""
+}
+
+/// Generate a standalone interactive HTML viewer page (no external JS/CSS dependencies).
+pub fn render_viewer_html(res: AnalyzeResult, title: str) -> str {
+    let m = res.report.metrics
+    let dim_str = if m.length_mm is .Some(l) {
+        if m.width_mm is .Some(w) { "${fmt_f64_2(l)} x ${fmt_f64_2(w)} mm" } else { "n/a" }
+    } else {
+        "n/a"
+    }
+    let min_d = if m.min_drill_mm is .Some(d) { "${fmt_f64_2(d)} mm" } else { "n/a" }
+
+    let out = std.bytes.Bytes.with_capacity(res.top_svg.len() + res.bottom_svg.len() + 4096)
+    out.push_str("<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">\n<title>Gerber Blood - ")
+    out.push_str(title)
+    out.push_str("</title>\n<style>\n")
+    out.push_str("body{margin:0;font-family:system-ui,sans-serif;background:#11161c;color:#e6edf3;display:grid;grid-template-columns:300px 1fr;height:100vh}\n")
+    out.push_str("aside{padding:16px;background:#161b22;border-right:1px solid #30363d;overflow:auto}\n")
+    out.push_str("main{display:flex;flex-direction:column;height:100vh}\n")
+    out.push_str(".bar{display:flex;gap:8px;padding:10px 16px;background:#161b22;border-bottom:1px solid #30363d;align-items:center}\n")
+    out.push_str("button{background:#21262d;color:#e6edf3;border:1px solid #30363d;padding:6px 12px;border-radius:6px;cursor:pointer}\n")
+    out.push_str("button.active{background:#238636;border-color:#2ea043}\n")
+    out.push_str(".stage{flex:1;display:flex;align-items:center;justify-content:center;padding:24px;overflow:hidden}\n")
+    out.push_str(".stage svg{max-width:100%;max-height:100%;background:#0d1117;border-radius:8px;box-shadow:0 8px 32px rgba(0,0,0,.5)}\n")
+    out.push_str(".metric{display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid #21262d;font-size:14px}\n")
+    out.push_str("ul{list-style:none;padding:0;margin:8px 0;font-size:12px} li{padding:3px 0;color:#8b949e}\n")
+    out.push_str("</style></head><body>\n<aside><h2>Gerber Blood</h2>\n")
+    out.push_str("<div class=\"metric\"><span>Size</span><b>")
+    out.push_str(dim_str)
+    out.push_str("</b></div>\n<div class=\"metric\"><span>Copper layers</span><b>")
+    out.push_u64(m.layers_count)
+    out.push_str("</b></div>\n<div class=\"metric\"><span>Holes</span><b>")
+    out.push_u64(m.hole_count)
+    out.push_str("</b></div>\n<div class=\"metric\"><span>Min drill</span><b>")
+    out.push_str(min_d)
+    out.push_str("</b></div>\n<h3>Layers</h3><ul>\n")
+    for l in res.report.layers {
+        out.push_str("<li>")
+        out.push_str(l.name)
+        out.push_str("</li>\n")
+    }
+    out.push_str("</ul></aside>\n<main><div class=\"bar\">")
+    out.push_str("<button id=\"btnTop\" class=\"active\" onclick=\"show('top')\">Top</button>")
+    out.push_str("<button id=\"btnBot\" onclick=\"show('bot')\">Bottom</button>")
+    out.push_str("<button onclick=\"mask('rgba(18, 105, 52, 0.80)')\">Green</button>")
+    out.push_str("<button onclick=\"mask('rgba(22, 56, 107, 0.85)')\">Blue</button>")
+    out.push_str("<button onclick=\"mask('rgba(25, 25, 28, 0.88)')\">Black</button>")
+    out.push_str("<button onclick=\"mask('rgba(122, 28, 28, 0.85)')\">Red</button>")
+    out.push_str("</div>\n<div id=\"top\" class=\"stage\">")
+    out.push_str(res.top_svg)
+    out.push_str("</div>\n<div id=\"bot\" class=\"stage\" style=\"display:none\">")
+    out.push_str(res.bottom_svg)
+    out.push_str("</div></main>\n<script>")
+    out.push_str("function show(s){document.getElementById('top').style.display=s==='top'?'flex':'none';document.getElementById('bot').style.display=s==='bot'?'flex':'none';document.getElementById('btnTop').className=s==='top'?'active':'';document.getElementById('btnBot').className=s==='bot'?'active':'';}")
+    out.push_str("function mask(c){document.querySelectorAll('.pcb-substrate').forEach(e=>e.setAttribute('fill',c));}")
+    out.push_str("</script></body></html>\n")
+    out.to_str() ?? ""
+}

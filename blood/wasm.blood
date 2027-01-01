@@ -1,0 +1,223 @@
+namespace gerber_blood
+
+// Freestanding WebAssembly entrypoints (`--target wasm32-unknown-unknown --emit cdylib`).
+// `[u8]` crosses the wasm C ABI as `(ptr: i32, len: i32)`.
+
+@derive(Show, std.Json)
+pub struct WasmFullOutput {
+    pub report: AnalyzeReport,
+    pub top_svg: str,
+    pub bottom_svg: str,
+}
+
+@derive(Show, std.Json)
+pub struct WasmDrillOutput {
+    pub min_drill_mm: Option<f64>,
+    pub holes: u64,
+    pub slots: u64,
+    pub positions: Vec<HolePos>,
+}
+
+@derive(Show, std.Json)
+pub struct WasmMappedLayerIn {
+    pub name: str,
+    pub text: str,
+    pub layer_type: str,
+    pub side: str,
+    pub enabled: bool,
+    pub cls: str,
+}
+
+@derive(Show, std.Json)
+pub struct WasmMappedRequest {
+    pub layers: Vec<WasmMappedLayerIn>,
+}
+
+@derive(Show, std.Json)
+pub struct WasmMappedOutput {
+    pub top_svg: str,
+    pub bottom_svg: str,
+    pub has_view_box: bool,
+    pub vb_x: f64,
+    pub vb_y: f64,
+    pub vb_w: f64,
+    pub vb_h: f64,
+    pub units: str,
+    pub holes: Vec<HolePos>,
+    pub metrics: BoardMetrics,
+}
+
+priv fn parse_layer_type_str(s: str) -> LayerType {
+    match s {
+        "copper" => .Copper,
+        "soldermask" => .Soldermask,
+        "silkscreen" => .Silkscreen,
+        "solderpaste" => .Solderpaste,
+        "outline" => .Outline,
+        "drill" => .Drill,
+        "drawing" => .Drawing,
+        _ => .Unknown,
+    }
+}
+
+priv fn parse_layer_side_str(s: str) -> LayerSide {
+    match s {
+        "top" => .Top,
+        "bottom" => .Bottom,
+        "inner" => .Inner,
+        "all" => .All,
+        _ => .None,
+    }
+}
+
+priv fn write_json_out(json_str: str, mut out: [u8]) -> u32 {
+    let n = json_str.len()
+    if n > out.len() { return 0u32 }
+    for i in 0..n {
+        out[i] = json_str.byte(i)
+    }
+    n.to_u32()
+}
+
+@export("gb_analyze_zip_summary")
+pub fn wasm_analyze_zip_summary(data: [u8], render_svg: u32) -> u64 {
+    let want_svg = render_svg != 0
+    let res = (try analyze_zip_bytes(data, want_svg)).ok() ?? return 0
+    let m = res.report.metrics
+    let w10: u64 = if m.length_mm is .Some(v) { (v * 10.0 + 0.5).to_u64() } else { 0 }
+    let svg_len: u64 = (res.top_svg.len() + res.bottom_svg.len()) & 0xFFFF
+    let high = if want_svg { svg_len } else { w10 & 0xFFFF }
+    (m.hole_count & 0xFFFF_FFFF) | ((m.layers_count & 0xFFFF) << 32) | (high << 48)
+}
+
+@export("gb_analyze_zip_into")
+pub fn wasm_analyze_zip_into(data: [u8], mut out: [u8], render_svg: u32) -> u32 {
+    let want_svg = render_svg != 0
+    let res = (try analyze_zip_bytes(data, want_svg)).ok() ?? return 0u32
+    let json_str = if want_svg {
+        let full = WasmFullOutput {
+            report: move res.report,
+            top_svg: move res.top_svg,
+            bottom_svg: move res.bottom_svg,
+        }
+        std.json.encode(full)
+    } else {
+        std.json.encode(res.report)
+    }
+    write_json_out(json_str, mut out)
+}
+
+/// Parse one Excellon/XNC drill file and write WasmDrillOutput JSON into `out`.
+@export("gb_parse_drill_into")
+pub fn wasm_parse_drill_into(data: [u8], mut out: [u8]) -> u32 {
+    let text = (try std.text.from_utf8_slice(data)).ok() ?? return 0u32
+    let info = parse_drill_file(text)
+    let res = WasmDrillOutput {
+        min_drill_mm: info.min_drill_mm,
+        holes: info.holes,
+        slots: info.slots,
+        positions: move info.positions,
+    }
+    write_json_out(std.json.encode(res), mut out)
+}
+
+/// Full worker analyzeBoard replacement: takes mapped layers JSON, parses Gerber + Excellon,
+/// renders 1000x mm Top/Bottom SVG, computes viewBox, holes, and BoardMetrics in one WASM call.
+@export("gb_analyze_mapped_into")
+pub fn wasm_analyze_mapped_into(input_bytes: [u8], mut out: [u8]) -> u32 {
+    let input_str = (try std.text.from_utf8_slice(input_bytes)).ok() ?? return 0u32
+    let req = (try std.json.decode<WasmMappedRequest>(input_str)).ok() ?? return 0u32
+
+    let drill_texts: Vec<str> = []
+    let rendered_layers: Vec<RenderedLayer> = []
+    let outline_bbox = BBox.empty()
+    let fallback_bbox = BBox.empty()
+    let has_outline = false
+    let copper_count: u64 = 0
+
+    for l in req.layers {
+        let lt = parse_layer_type_str(l.layer_type)
+        let side = parse_layer_side_str(l.side)
+        if lt == .Outline { has_outline = true }
+        if lt == .Copper && l.enabled { copper_count += 1 }
+
+        if lt == .Drill {
+            if l.enabled { drill_texts.push(l.text.clone()) }
+            continue
+        }
+        if l.cls == "other" { continue }
+
+        let is_outer_or_outline = lt == .Outline ||
+            (l.enabled && (lt == .Copper || lt == .Soldermask || lt == .Silkscreen || lt == .Solderpaste) &&
+             (side == .Top || side == .Bottom))
+        if !is_outer_or_outline && !l.enabled { continue }
+        // Skip inner copper when outline or outer layers exist (matches analysis.ts optimization)
+        if lt == .Copper && side == .Inner && has_outline { continue }
+
+        let parsed = parse_gerber(l.text, ParseOptions { record_ops: is_outer_or_outline, centerline_bbox: lt == .Outline })
+        if lt == .Outline {
+            outline_bbox.merge(parsed.bbox)
+        } else if l.enabled {
+            fallback_bbox.merge(parsed.bbox)
+        }
+        if is_outer_or_outline {
+            rendered_layers.push(RenderedLayer {
+                layer_type: lt,
+                side,
+                parsed: move parsed,
+            })
+        }
+    }
+
+    let drill = aggregate_drill(drill_texts)
+    if !has_outline {
+        fallback_bbox.merge(drill.bbox)
+    }
+
+    let use_outline = outline_bbox.valid && outline_bbox.width() > 0.5 && outline_bbox.height() > 0.5
+    let board_bbox = if use_outline { outline_bbox } else { fallback_bbox }
+    let length_mm: Option<f64> = if board_bbox.valid { .Some(round2(board_bbox.width())) } else { .None }
+    let width_mm: Option<f64> = if board_bbox.valid { .Some(round2(board_bbox.height())) } else { .None }
+    let min_drill_mm: Option<f64> = if drill.min_drill_mm is .Some(d) { .Some(round3(d)) } else { .None }
+
+    let top_svg = render_board_svg(rendered_layers, drill.positions, board_bbox, .Top)
+    let bottom_svg = render_board_svg(rendered_layers, drill.positions, board_bbox, .Bottom)
+
+    let metrics = BoardMetrics {
+        length_mm,
+        width_mm,
+        layers_count: copper_count,
+        min_drill_mm,
+        hole_count: drill.holes,
+        slot_count: drill.slots,
+        from_outline: has_outline && outline_bbox.valid,
+    }
+
+    let out_obj = WasmMappedOutput {
+        top_svg: move top_svg,
+        bottom_svg: move bottom_svg,
+        has_view_box: board_bbox.valid,
+        vb_x: board_bbox.min_x * 1000.0,
+        vb_y: board_bbox.min_y * 1000.0,
+        vb_w: board_bbox.width() * 1000.0,
+        vb_h: board_bbox.height() * 1000.0,
+        units: "mm",
+        holes: move drill.positions,
+        metrics,
+    }
+
+    write_json_out(std.json.encode(out_obj), mut out)
+}
+
+@export("gb_wasm_root")
+pub fn wasm_root(flag: u32) -> u32 {
+    if flag == 0x4742_4C44 {
+        let one: [u8; 1] = [0u8]
+        let buf: [u8; 1] = [0u8]
+        let _ = wasm_analyze_zip_summary(one, 0u32)
+        let _ = wasm_analyze_zip_into(one, mut buf, 0u32)
+        let _ = wasm_parse_drill_into(one, mut buf)
+        let _ = wasm_analyze_mapped_into(one, mut buf)
+    }
+    0x4742_4C44
+}

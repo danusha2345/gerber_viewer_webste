@@ -1,0 +1,225 @@
+namespace gerber_blood
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum LayerType {
+    Copper,
+    Soldermask,
+    Silkscreen,
+    Solderpaste,
+    Outline,
+    Drill,
+    Drawing,
+    Unknown,
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum LayerSide {
+    Top,
+    Bottom,
+    Inner,
+    All,
+    None,
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum FileClass {
+    Gerber,
+    Drill,
+    Other,
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum DetectSource {
+    Content,
+    X2,
+    Filename,
+    None,
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Confidence {
+    High,
+    Medium,
+    Low,
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct Detection {
+    pub cls: FileClass,
+    pub layer_type: LayerType,
+    pub side: LayerSide,
+    pub source: DetectSource,
+    pub confidence: Confidence,
+}
+
+pub struct ArchiveEntry {
+    pub path: str,
+    pub text: str,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct LayerSummary {
+    pub name: str,
+    pub detection: Detection,
+    pub enabled: bool,
+    pub order: u64,
+}
+
+@derive(Copy, Show, std.Json)
+pub struct HolePos {
+    pub x: f64,
+    pub y: f64,
+    pub d: f64,
+}
+
+pub struct DrillInfo {
+    pub min_drill_mm: Option<f64>,
+    pub holes: u64,
+    pub slots: u64,
+    pub positions: Vec<HolePos>,
+    pub bbox: BBox,
+}
+
+@derive(Copy, Show, std.Json)
+pub struct BBox {
+    pub valid: bool,
+    pub min_x: f64,
+    pub min_y: f64,
+    pub max_x: f64,
+    pub max_y: f64,
+}
+
+pub fn BBox.empty() -> BBox {
+    BBox { valid: false, min_x: 0.0, min_y: 0.0, max_x: 0.0, max_y: 0.0 }
+}
+
+pub fn BBox.include_point(mut b: BBox, x: f64, y: f64) {
+    if !b.valid {
+        b.valid = true
+        b.min_x = x
+        b.max_x = x
+        b.min_y = y
+        b.max_y = y
+    } else {
+        if x < b.min_x { b.min_x = x }
+        if x > b.max_x { b.max_x = x }
+        if y < b.min_y { b.min_y = y }
+        if y > b.max_y { b.max_y = y }
+    }
+}
+
+pub fn BBox.include_rect(mut b: BBox, x0: f64, y0: f64, x1: f64, y1: f64) {
+    b.include_point(x0, y0)
+    b.include_point(x1, y1)
+}
+
+pub fn BBox.merge(mut b: BBox, other: BBox) {
+    if other.valid {
+        b.include_point(other.min_x, other.min_y)
+        b.include_point(other.max_x, other.max_y)
+    }
+}
+
+pub fn BBox.width(b: BBox) -> f64 {
+    if b.valid { b.max_x - b.min_x } else { 0.0 }
+}
+
+pub fn BBox.height(b: BBox) -> f64 {
+    if b.valid { b.max_y - b.min_y } else { 0.0 }
+}
+
+@derive(Show, std.Json)
+pub struct BoardMetrics {
+    pub length_mm: Option<f64>,
+    pub width_mm: Option<f64>,
+    pub layers_count: u64,
+    pub min_drill_mm: Option<f64>,
+    pub hole_count: u64,
+    pub slot_count: u64,
+    pub from_outline: bool,
+}
+
+@derive(Copy, Eq, Show)
+pub enum ApertureKind {
+    Circle,
+    Rect,
+    Oval,
+    Polygon,
+}
+
+@derive(Copy, Show)
+pub struct Aperture {
+    pub code: u64,
+    pub kind: ApertureKind,
+    pub w: f64,
+    pub h: f64,
+}
+
+@derive(Copy, Show)
+pub struct Pt {
+    pub x: f64,
+    pub y: f64,
+}
+
+pub enum DrawOp {
+    Line { x1: f64, y1: f64, x2: f64, y2: f64, width: f64, dark: bool },
+    FlashCircle { x: f64, y: f64, d: f64, dark: bool },
+    FlashRect { x: f64, y: f64, w: f64, h: f64, dark: bool },
+    FlashOval { x: f64, y: f64, w: f64, h: f64, dark: bool },
+    Region { pts: Vec<Pt>, dark: bool },
+}
+
+pub struct ParsedGerber {
+    pub bbox: BBox,
+    pub ops: Vec<DrawOp>,
+    pub units_in: bool,
+}
+
+@derive(Show, std.Json)
+pub struct AnalyzeReport {
+    pub metrics: BoardMetrics,
+    pub layers: Vec<LayerSummary>,
+    pub ignored_files: Vec<str>,
+    pub warnings: Vec<str>,
+    pub bbox: BBox,
+}
+
+pub struct AnalyzeResult {
+    pub report: AnalyzeReport,
+    pub holes: Vec<HolePos>,
+    pub top_svg: str,
+    pub bottom_svg: str,
+}
+
+pub fn round2(v: f64) -> f64 {
+    let scaled = v * 100.0
+    let r = if scaled >= 0.0 { (scaled + 0.5).to_i64() } else { (scaled - 0.5).to_i64() }
+    r.to_f64() / 100.0
+}
+
+pub fn round3(v: f64) -> f64 {
+    let scaled = v * 1000.0
+    let r = if scaled >= 0.0 { (scaled + 0.5).to_i64() } else { (scaled - 0.5).to_i64() }
+    r.to_f64() / 1000.0
+}
+
+pub fn fmt_f64_2(v: f64) -> str {
+    let neg = v < 0.0
+    let av = if neg { -v } else { v }
+    let scaled = (av * 100.0 + 0.5).to_u64()
+    let whole = scaled / 100
+    let frac = scaled % 100
+    let out = std.bytes.Bytes.new()
+    if neg && scaled > 0 { out.push_byte('-') }
+    out.push_u64(whole)
+    if frac > 0 {
+        out.push_byte('.')
+        if frac < 10 { out.push_byte('0') }
+        if frac % 10 == 0 {
+            out.push_u64(frac / 10)
+        } else {
+            out.push_u64(frac)
+        }
+    }
+    out.to_str() ?? "0"
+}

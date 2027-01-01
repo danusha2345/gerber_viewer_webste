@@ -1,0 +1,138 @@
+namespace gerber_blood
+
+priv fn print_usage() needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("Usage: gerber_blood <archive.zip> [--json] [--top-svg PATH] [--bottom-svg PATH] [--html PATH]")
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.is_empty() || args[0] == "-h" || args[0] == "--help" {
+        print_usage()
+        return if args.is_empty() { 2 } else { 0 }
+    }
+
+    let zip_path = args[0]
+    let as_json = false
+    let top_svg_path: Option<str> = .None
+    let bot_svg_path: Option<str> = .None
+    let html_path: Option<str> = .None
+
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i]
+        if a == "--json" {
+            as_json = true
+            i += 1
+        } else if a == "--top-svg" && i + 1 < args.len() {
+            top_svg_path = .Some(args[i + 1].clone())
+            i += 2
+        } else if a == "--bottom-svg" && i + 1 < args.len() {
+            bot_svg_path = .Some(args[i + 1].clone())
+            i += 2
+        } else if a == "--html" && i + 1 < args.len() {
+            html_path = .Some(args[i + 1].clone())
+            i += 2
+        } else {
+            std.sys.Stdio.eprintln("unknown argument: $a")
+            return 2
+        }
+    }
+
+    let need_svg = top_svg_path.is_some() || bot_svg_path.is_some() || html_path.is_some()
+
+    try {
+        let data = std.sys.Fs.read(zip_path)?
+        let res = analyze_zip_bytes(data.view_of(), need_svg)?
+
+        if top_svg_path is .Some(p) {
+            std.sys.write_text(p, res.top_svg)?
+        }
+        if bot_svg_path is .Some(p) {
+            std.sys.write_text(p, res.bottom_svg)?
+        }
+        if html_path is .Some(p) {
+            let html = render_viewer_html(res, zip_path)
+            std.sys.write_text(p, html)?
+        }
+
+        if as_json {
+            let encoded = std.json.encode(res.report)
+            std.sys.Stdio.write_out("$encoded\n")?
+        } else {
+            let m = res.report.metrics
+            let l_s = if m.length_mm is .Some(v) { fmt_f64_2(v) } else { "n/a" }
+            let w_s = if m.width_mm is .Some(v) { fmt_f64_2(v) } else { "n/a" }
+            let d_s = if m.min_drill_mm is .Some(v) { "$v" } else { "n/a" }
+            std.sys.Stdio.write_out("Board: $zip_path\n")?
+            std.sys.Stdio.write_out("  Size:       ${l_s} x ${w_s} mm (from_outline=${m.from_outline})\n")?
+            std.sys.Stdio.write_out("  Copper:     ${m.layers_count} layers\n")?
+            std.sys.Stdio.write_out("  Holes:      ${m.hole_count} (min_drill=${d_s} mm, slots=${m.slot_count})\n")?
+            std.sys.Stdio.write_out("  Layers:     ${res.report.layers.len()} recognized, ${res.report.ignored_files.len()} ignored\n")?
+            for warn in res.report.warnings {
+                std.sys.Stdio.write_out("  Warning:    $warn\n")?
+            }
+        }
+        0
+    } catch {
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("I/O error: $path")
+            1
+        },
+        e => {
+            std.sys.Stdio.eprintln("ZIP error: $e")
+            1
+        },
+    }
+}
+
+test "classify gerber x2 and excellon" {
+    let g = "%TF.FileFunction,Copper,L1,Top*%\n%FSLAX36Y36*%\n%MOMM*%\nM02*\n"
+    let d = detect_file("random.gbr", g)
+    assert d.cls == .Gerber && d.layer_type == .Copper && d.side == .Top && d.source == .X2
+
+    let drl = "M48\nMETRIC,TZ\nT1C0.3\n%\nT1\nX10000Y20000\nM30\n"
+    let dd = detect_file("holes.txt", drl)
+    assert dd.cls == .Drill && dd.layer_type == .Drill
+}
+
+test "parse excellon metric and inch" {
+    let drl = "M48\nMETRIC,TZ\nT1C0.30\nT2C1.00\n%\nT1\nX10000Y20000\nX15000Y20000\nT2\nX25000Y5000\nT0\nM30\n"
+    let info = parse_drill_file(drl)
+    assert info.holes == 3
+    assert info.min_drill_mm == .Some(0.3)
+}
+
+test "parse gerber outline bbox" {
+    let outline = "%FSLAX34Y34*%\n%MOMM*%\n%ADD10C,0.100*%\nD10*\nX0Y0D02*\nX500000Y0D01*\nX500000Y300000D01*\nX0Y300000D01*\nX0Y0D01*\nM02*\n"
+    let parsed = parse_gerber(outline, ParseOptions { record_ops: true, centerline_bbox: true })
+    assert parsed.bbox.valid
+    assert round2(parsed.bbox.width()) == 50.0
+    assert round2(parsed.bbox.height()) == 30.0
+    assert parsed.ops.len() == 4
+}
+
+test "allegro and ekf side resolution" {
+    let stub = "%FSLAX34Y34*%\n%MOMM*%\nM02*\n"
+    let entries: Vec<ArchiveEntry> = [
+        ArchiveEntry { path: "board_lyr1.art", text: stub.clone() },
+        ArchiveEntry { path: "board_lyr2.art", text: stub.clone() },
+        ArchiveEntry { path: "board_lyr4.art", text: stub.clone() },
+    ]
+    let res = classify_files(move entries)
+    assert res.files.len() == 3
+    assert res.files[0].detection.side == .Top
+    assert res.files[1].detection.side == .Inner
+    assert res.files[2].detection.side == .Bottom
+}
+
+test "excellon parser never panics on random bytes" (seed: u64, mut random: std.Tape) {
+    let b = std.bytes.Bytes.new()
+    let len = random.pick(64)
+    for _ in 0..len {
+        let ch = (32 + random.pick(95)).to_u8()
+        b.push_byte(ch)
+    }
+    let s = b.to_str() ?? ""
+    let info = parse_drill_file(s)
+    assert info.holes == info.positions.len()
+}

@@ -1,0 +1,541 @@
+namespace gerber_blood
+
+@derive(Copy, Eq, Show)
+pub struct DrillFormat {
+    pub leading: u64,
+    pub trailing: u64,
+    pub suppress_leading: bool,
+}
+
+priv fn is_ascii_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+priv fn is_ascii_alpha(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+priv fn is_ascii_space(b: u8) -> bool { b == ' ' || b == '\t' || b == '\r' || b == '\n' }
+
+priv fn head_slice(s: str, max_bytes: u64) -> str {
+    if s.len() <= max_bytes { return s.clone() }
+    let end = s.floor_char_boundary(max_bytes)
+    s[0..end].clone()
+}
+
+priv fn contains_ci(haystack: str, needle_lower: str) -> bool {
+    std.text.ascii_lower_str(haystack).contains(needle_lower)
+}
+
+priv fn line_starts_with_word(line: str, word_lower: str) -> bool {
+    let trimmed = line.trim()
+    let low = std.text.ascii_lower_str(trimmed)
+    if !low.starts_with(word_lower) { return false }
+    if low.len() == word_lower.len() { return true }
+    let next = low.byte(word_lower.len())
+    !is_ascii_alpha(next) && !is_ascii_digit(next) && next != '_'
+}
+
+priv fn is_t_tool_def(line: str) -> bool {
+    let t = line.trim()
+    if t.len() < 4 || (t.byte(0) != 'T' && t.byte(0) != 't') { return false }
+    let i: u64 = 1
+    while i < t.len() && is_ascii_digit(t.byte(i)) { i += 1 }
+    if i == 1 || i + 1 >= t.len() { return false }
+    if t.byte(i) != 'C' && t.byte(i) != 'c' { return false }
+    let next = t.byte(i + 1)
+    is_ascii_digit(next) || next == '.'
+}
+
+/// 1. Classify file by content (overrides extension).
+pub fn classify_content(content: str) -> FileClass {
+    if content.is_empty() { return .Other }
+    let head = head_slice(content, 8192)
+    let is_gerber = head.contains("%FSLA") || head.contains("%FSTA") || head.contains("%MOMM") || head.contains("%MOIN") || head.contains("%ADD")
+    if is_gerber { return .Gerber }
+
+    let has_m48 = false
+    let has_drill_comment = false
+    let has_t_tool = false
+    for line in head.lines() {
+        if line_starts_with_word(line, "m48") { has_m48 = true }
+        let trimmed = line.trim()
+        if trimmed.starts_with(";") {
+            let low = std.text.ascii_lower_str(trimmed)
+            if low.contains("file_format") || low.contains("type=") || low.contains("header") {
+                has_drill_comment = true
+            }
+        }
+        if is_t_tool_def(trimmed) { has_t_tool = true }
+    }
+    if has_m48 || has_drill_comment { return .Drill }
+    if has_t_tool && !content.contains("%FS") && !content.contains("%MO") && !content.contains("%AD") {
+        return .Drill
+    }
+    .Other
+}
+
+priv fn parse_x2_side(tok: str) -> LayerSide {
+    let low = std.text.ascii_lower_str(tok.trim())
+    match low {
+        "top" => .Top,
+        "bot" | "bottom" => .Bottom,
+        "inr" | "inner" => .Inner,
+        _ => .None,
+    }
+}
+
+/// 2. Gerber X2 FileFunction attribute.
+pub fn file_function_type(content: str) -> Option<(LayerType, LayerSide)> {
+    let low = std.text.ascii_lower_str(content)
+    let idx = low.find("tf.filefunction,") ?? return .None
+    let start = idx + 16
+    let end = start
+    while end < content.len() {
+        let b = content.byte(end)
+        if b == '*' || b == '%' || b == '\n' || b == '\r' { break }
+        end += 1
+    }
+    let body = content[start..end].clone()
+    let parts = body.split(",")
+    if parts.is_empty() { return .None }
+    let fn_name = std.text.ascii_lower_str(parts[0].trim())
+    match fn_name {
+        "copper" => {
+            let s = if parts.len() > 2 { parse_x2_side(parts[2]) } else { LayerSide.None }
+            let side = if s == LayerSide.None { LayerSide.Inner } else { s }
+            .Some((.Copper, side))
+        },
+        "soldermask" => {
+            let s = if parts.len() > 1 { parse_x2_side(parts[1]) } else { LayerSide.None }
+            let side = if s == LayerSide.None { LayerSide.All } else { s }
+            .Some((.Soldermask, side))
+        },
+        "legend" => {
+            let s = if parts.len() > 1 { parse_x2_side(parts[1]) } else { LayerSide.None }
+            let side = if s == LayerSide.None { LayerSide.All } else { s }
+            .Some((.Silkscreen, side))
+        },
+        "paste" => {
+            let s = if parts.len() > 1 { parse_x2_side(parts[1]) } else { LayerSide.None }
+            let side = if s == LayerSide.None { LayerSide.All } else { s }
+            .Some((.Solderpaste, side))
+        },
+        "profile" => .Some((.Outline, .All)),
+        _ => .None,
+    }
+}
+
+/// 3. Excellon units from header.
+pub fn drill_units(content: str) -> Option<str> {
+    let head = head_slice(content, 8192)
+    for line in head.lines() {
+        if line_starts_with_word(line, "metric") { return .Some("mm") }
+        let low = std.text.ascii_lower_str(line)
+        if low.contains("m71") { return .Some("mm") }
+    }
+    for line in head.lines() {
+        if line_starts_with_word(line, "inch") { return .Some("in") }
+        let low = std.text.ascii_lower_str(line)
+        if low.contains("m72") { return .Some("in") }
+    }
+    let low_head = std.text.ascii_lower_str(head)
+    if low_head.contains("file_format") && low_head.contains("inch") {
+        return .Some("in")
+    }
+    .None
+}
+
+/// Detect fixed-width Excellon coordinate format when not explicitly declared.
+pub fn detect_drill_format(content: str) -> Option<DrillFormat> {
+    let head = head_slice(content, 8192)
+    let low_head = std.text.ascii_lower_str(head)
+    if low_head.contains("file_format") { return .None }
+    if low_head.contains(";format") || low_head.contains("; format") { return .None }
+    if low_head.contains("metric,lz") || low_head.contains("metric,tz") || low_head.contains("inch,lz") || low_head.contains("inch,tz") {
+        return .None
+    }
+    if head.contains("FMAT") { return .None }
+
+    let fixed_len: u64 = 0
+    let count: u64 = 0
+    for line in content.lines() {
+        let t = line.trim()
+        if t.is_empty() { continue }
+        let c0 = t.byte(0)
+        if c0 != 'X' && c0 != 'Y' { continue }
+        let i: u64 = 0
+        while i < t.len() {
+            let b = t.byte(i)
+            if b == 'X' || b == 'Y' {
+                i += 1
+                if i < t.len() && (t.byte(i) == '-' || t.byte(i) == '+') { i += 1 }
+                let digits: u64 = 0
+                while i < t.len() && (is_ascii_digit(t.byte(i)) || t.byte(i) == '.') {
+                    if t.byte(i) == '.' { return .None }
+                    digits += 1
+                    i += 1
+                }
+                if digits > 0 {
+                    if fixed_len == 0 {
+                        fixed_len = digits
+                    } else if fixed_len != digits {
+                        return .None
+                    }
+                    count += 1
+                }
+            } else {
+                i += 1
+            }
+        }
+        if count >= 400 { break }
+    }
+    if count < 4 || fixed_len == 0 { return .None }
+    let is_inch = (drill_units(content) ?? "in") != "mm"
+    let trailing: u64 = if is_inch {
+        if fixed_len <= 6 { 4 } else { 5 }
+    } else {
+        if fixed_len <= 6 { 3 } else { 4 }
+    }
+    if fixed_len <= trailing { return .None }
+    let leading = fixed_len - trailing
+    if leading < 1 || leading > 4 { return .None }
+    let def_l: u64 = if is_inch { 2 } else { 3 }
+    let def_t: u64 = if is_inch { 4 } else { 3 }
+    if leading == def_l && trailing == def_t { return .None }
+    .Some(DrillFormat { leading, trailing, suppress_leading: true })
+}
+
+pub fn resolve_drill_units(content: str, max_tool_dia_raw: f64) -> str {
+    if drill_units(content) is .Some(u) { return u }
+    if max_tool_dia_raw > 0.0 && max_tool_dia_raw < 0.16 { return "in" }
+    "mm"
+}
+
+priv fn base_name(path: str) -> str {
+    let last_slash: Option<u64> = .None
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        if b == '/' || b == '\\' { last_slash = .Some(i) }
+    }
+    if last_slash is .Some(idx) {
+        if idx + 1 < path.len() { return path[(idx + 1)..path.len()].clone() }
+    }
+    path.clone()
+}
+
+priv fn file_ext_lower(filename: str) -> str {
+    let low = std.text.ascii_lower_str(filename)
+    let dot: Option<u64> = .None
+    for i in 0..low.len() {
+        if low.byte(i) == '.' { dot = .Some(i) }
+    }
+    if dot is .Some(idx) {
+        if idx + 1 < low.len() { return low[(idx + 1)..low.len()].clone() }
+    }
+    ""
+}
+
+priv fn all_digits(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() {
+        if !is_ascii_digit(s.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn parse_numbered_grb(name_lower: str) -> Option<u64> {
+    if !name_lower.starts_with("l") || !name_lower.ends_with(".grb") { return .None }
+    let mid = name_lower[1..(name_lower.len() - 4)]
+    if !all_digits(mid) { return .None }
+    (try std.num.parse_u64(mid)).ok()
+}
+
+priv fn parse_allegro_lyr_num(name_lower: str) -> Option<u64> {
+    if !name_lower.ends_with(".art") { return .None }
+    let stem = name_lower[0..(name_lower.len() - 4)]
+    let idx = stem.find("lyr") ?? return .None
+    let rest = stem[(idx + 3)..stem.len()]
+    if !all_digits(rest) { return .None }
+    (try std.num.parse_u64(rest)).ok()
+}
+
+priv fn last_token_before_ext(name_lower: str, ext_len_with_dot: u64) -> str {
+    if name_lower.len() <= ext_len_with_dot { return "" }
+    let stem = name_lower[0..(name_lower.len() - ext_len_with_dot)]
+    let start: u64 = 0
+    for i in 0..stem.len() {
+        let b = stem.byte(i)
+        if b == '.' || b == '_' || b == '-' { start = i + 1 }
+    }
+    stem[start..stem.len()].clone()
+}
+
+priv fn altium_ext(ext: str) -> Option<(LayerType, LayerSide, Confidence)> {
+    match ext {
+        "gtl" => .Some((.Copper, .Top, .High)),
+        "gbl" => .Some((.Copper, .Bottom, .High)),
+        "gpt" | "gpb" => .Some((.Drawing, .All, .Low)),
+        "gts" => .Some((.Soldermask, .Top, .High)),
+        "gbs" => .Some((.Soldermask, .Bottom, .High)),
+        "gto" => .Some((.Silkscreen, .Top, .High)),
+        "gbo" => .Some((.Silkscreen, .Bottom, .High)),
+        "gtp" => .Some((.Solderpaste, .Top, .High)),
+        "gbp" => .Some((.Solderpaste, .Bottom, .High)),
+        "gko" => .Some((.Outline, .All, .Low)),
+        _ => {
+            if ext.starts_with("gm") && all_digits(ext[2..ext.len()]) {
+                return .Some((.Outline, .All, .Low))
+            }
+            if ext.starts_with("gp") && all_digits(ext[2..ext.len()]) {
+                return .Some((.Copper, .Inner, .High))
+            }
+            if ext.starts_with("gd") && all_digits(ext[2..ext.len()]) {
+                return .Some((.Drawing, .All, .Low))
+            }
+            if ext.starts_with("gg") && all_digits(ext[2..ext.len()]) {
+                return .Some((.Drawing, .All, .Low))
+            }
+            if ext.starts_with("g") && ext.len() > 1 && all_digits(ext[1..ext.len()]) {
+                return .Some((.Copper, .Inner, .High))
+            }
+            .None
+        },
+    }
+}
+
+priv fn vendor_name(filename: str) -> Option<(LayerType, LayerSide, Confidence)> {
+    let f = std.text.ascii_lower_str(filename)
+    if parse_numbered_grb(f) is .Some(_) {
+        return .Some((.Copper, .Inner, .Low))
+    }
+
+    // gEDA/PCB: <board>.<role>.gbr
+    if f.ends_with(".gbr") {
+        let stem = f[0..(f.len() - 4)]
+        let dot: Option<u64> = .None
+        for i in 0..stem.len() {
+            if stem.byte(i) == '.' { dot = .Some(i) }
+        }
+        if dot is .Some(d) {
+            let role = stem[(d + 1)..stem.len()]
+            match role {
+                "front" => return .Some((.Copper, .Top, .High)),
+                "back" => return .Some((.Copper, .Bottom, .High)),
+                "frontmask" | "topmask" => return .Some((.Soldermask, .Top, .High)),
+                "backmask" | "bottommask" => return .Some((.Soldermask, .Bottom, .High)),
+                "frontsilk" | "topsilk" => return .Some((.Silkscreen, .Top, .High)),
+                "backsilk" | "bottomsilk" => return .Some((.Silkscreen, .Bottom, .High)),
+                "frontpaste" | "toppaste" => return .Some((.Solderpaste, .Top, .High)),
+                "backpaste" | "bottompaste" => return .Some((.Solderpaste, .Bottom, .High)),
+                "outline" => return .Some((.Outline, .All, .High)),
+                "fab" => return .Some((.Drawing, .All, .Low)),
+                _ => {
+                    if role.starts_with("group") && all_digits(role[5..role.len()]) {
+                        return .Some((.Copper, .Inner, .High))
+                    }
+                },
+            }
+        }
+    }
+
+    // Cadence Allegro: <board>_<role>.art
+    if f.ends_with(".art") {
+        if parse_allegro_lyr_num(f) is .Some(_) {
+            return .Some((.Copper, .Inner, .Low))
+        }
+        let r = last_token_before_ext(f, 4)
+        match r {
+            "smc" => return .Some((.Soldermask, .Top, .High)),
+            "sms" => return .Some((.Soldermask, .Bottom, .High)),
+            "spc" => return .Some((.Solderpaste, .Top, .High)),
+            "sps" => return .Some((.Solderpaste, .Bottom, .High)),
+            "tslk" | "ssc" => return .Some((.Silkscreen, .Top, .High)),
+            "bslk" | "sss" => return .Some((.Silkscreen, .Bottom, .High)),
+            "outline" | "brdoutline" => return .Some((.Outline, .All, .High)),
+            _ => {
+                if r.starts_with("assy") || r.starts_with("fab") {
+                    return .Some((.Drawing, .All, .Low))
+                }
+            },
+        }
+    }
+
+    let ext = file_ext_lower(f)
+    if ext == "drd" || ext == "ast" || ext == "asb" {
+        return .Some((.Drawing, .All, .Low))
+    }
+
+    altium_ext(ext)
+}
+
+/// Generic KiCad / Eagle / standard Gerber filename heuristics (replaces whats-that-gerber).
+priv fn generic_gerber_name(filename: str) -> Option<(LayerType, LayerSide, Confidence)> {
+    let f = std.text.ascii_lower_str(filename)
+    let ext = file_ext_lower(f)
+
+    // Eagle extensions
+    match ext {
+        "cmp" | "top" => return .Some((.Copper, .Top, .Medium)),
+        "sol" | "bot" => return .Some((.Copper, .Bottom, .Medium)),
+        "stc" => return .Some((.Soldermask, .Top, .Medium)),
+        "sts" => return .Some((.Soldermask, .Bottom, .Medium)),
+        "plc" => return .Some((.Silkscreen, .Top, .Medium)),
+        "pls" => return .Some((.Silkscreen, .Bottom, .Medium)),
+        "crc" => return .Some((.Solderpaste, .Top, .Medium)),
+        "crs" => return .Some((.Solderpaste, .Bottom, .Medium)),
+        "oln" | "bor" | "dim" | "mil" | "out" => return .Some((.Outline, .All, .Medium)),
+        "smt" => return .Some((.Soldermask, .Top, .Medium)),
+        "smb" => return .Some((.Soldermask, .Bottom, .Medium)),
+        "sst" => return .Some((.Silkscreen, .Top, .Medium)),
+        "ssb" => return .Some((.Silkscreen, .Bottom, .Medium)),
+        _ => {},
+    }
+
+    // KiCad & standard naming conventions
+    if f.contains("edge_cuts") || f.contains("edge.cuts") || f.contains("outline") || f.contains("profile") || f.contains("boardoutline") {
+        return .Some((.Outline, .All, .Medium))
+    }
+    if f.contains("f_cu") || f.contains("f.cu") || f.contains("top_copper") || f.contains("copper_top") || f.contains("-top.") {
+        return .Some((.Copper, .Top, .Medium))
+    }
+    if f.contains("b_cu") || f.contains("b.cu") || f.contains("bottom_copper") || f.contains("copper_bottom") || f.contains("-bottom.") {
+        return .Some((.Copper, .Bottom, .Medium))
+    }
+    if (f.contains("in") && f.contains("_cu")) || (f.contains("in") && f.contains(".cu")) || f.contains("inner") || f.contains("l2") || f.contains("l3") {
+        if f.contains("_cu") || f.contains(".cu") || f.contains("inner") || f.contains("copper") {
+            return .Some((.Copper, .Inner, .Medium))
+        }
+    }
+    if f.contains("f_mask") || f.contains("f.mask") || f.contains("top_mask") || f.contains("soldermask_top") || f.contains("topmask") {
+        return .Some((.Soldermask, .Top, .Medium))
+    }
+    if f.contains("b_mask") || f.contains("b.mask") || f.contains("bottom_mask") || f.contains("soldermask_bottom") || f.contains("bottommask") {
+        return .Some((.Soldermask, .Bottom, .Medium))
+    }
+    if f.contains("f_silk") || f.contains("f.silk") || f.contains("top_silk") || f.contains("silkscreen_top") || f.contains("topsilk") {
+        return .Some((.Silkscreen, .Top, .Medium))
+    }
+    if f.contains("b_silk") || f.contains("b.silk") || f.contains("bottom_silk") || f.contains("silkscreen_bottom") || f.contains("bottomsilk") {
+        return .Some((.Silkscreen, .Bottom, .Medium))
+    }
+    if f.contains("f_paste") || f.contains("f.paste") || f.contains("top_paste") || f.contains("paste_top") {
+        return .Some((.Solderpaste, .Top, .Medium))
+    }
+    if f.contains("b_paste") || f.contains("b.paste") || f.contains("bottom_paste") || f.contains("paste_bottom") {
+        return .Some((.Solderpaste, .Bottom, .Medium))
+    }
+    if f.contains("f_fab") || f.contains("b_fab") || f.contains("dwg") || f.contains("drawing") || f.contains("assy") || f.contains("fab") {
+        return .Some((.Drawing, .All, .Low))
+    }
+    .None
+}
+
+/// Classify a single file by content, X2 attributes, and filename conventions.
+pub fn detect_file(filename: str, content: str) -> Detection {
+    let cls = classify_content(content)
+    match cls {
+        .Other => return Detection { cls: .Other, layer_type: .Unknown, side: .None, source: .Content, confidence: .High },
+        .Drill => return Detection { cls: .Drill, layer_type: .Drill, side: .All, source: .Content, confidence: .High },
+        .Gerber => {},
+    }
+
+    if file_function_type(content) is .Some(pair) {
+        return Detection { cls: .Gerber, layer_type: pair.0, side: pair.1, source: .X2, confidence: .High }
+    }
+    if vendor_name(filename) is .Some(v) {
+        return Detection { cls: .Gerber, layer_type: v.0, side: v.1, source: .Filename, confidence: v.2 }
+    }
+    if generic_gerber_name(filename) is .Some(g) {
+        return Detection { cls: .Gerber, layer_type: g.0, side: g.1, source: .Filename, confidence: g.2 }
+    }
+    Detection { cls: .Gerber, layer_type: .Unknown, side: .None, source: .None, confidence: .Low }
+}
+
+pub struct ClassifiedFile {
+    pub name: str,
+    pub text: str,
+    pub detection: Detection,
+}
+
+pub struct ClassifiedArchive {
+    pub files: Vec<ClassifiedFile>,
+    pub ignored: Vec<str>,
+}
+
+priv fn fix_allegro_sides(mut files: Vec<ClassifiedFile>) {
+    let min_n: u64 = std.u64.MAX
+    let max_n: u64 = 0
+    let count: u64 = 0
+    for i in 0..files.len() {
+        let low = std.text.ascii_lower_str(files[i].name)
+        if files[i].detection.layer_type == .Copper {
+            if parse_allegro_lyr_num(low) is .Some(n) {
+                if n < min_n { min_n = n }
+                if n > max_n { max_n = n }
+                count += 1
+            }
+        }
+    }
+    if count < 2 { return }
+    for i in 0..files.len() {
+        if files[i].detection.layer_type == .Copper && files[i].detection.source == .Filename {
+            let low = std.text.ascii_lower_str(files[i].name)
+            if parse_allegro_lyr_num(low) is .Some(n) {
+                if n == min_n {
+                    files[i].detection.side = .Top
+                } else if n == max_n {
+                    files[i].detection.side = .Bottom
+                }
+            }
+        }
+    }
+}
+
+priv fn fix_numbered_sides(mut files: Vec<ClassifiedFile>) {
+    let min_n: u64 = std.u64.MAX
+    let max_n: u64 = 0
+    let count: u64 = 0
+    let seen = Set.new<u64>()
+    for i in 0..files.len() {
+        let low = std.text.ascii_lower_str(base_name(files[i].name))
+        if files[i].detection.layer_type == .Copper {
+            if parse_numbered_grb(low) is .Some(n) {
+                if files[i].detection.source != .Filename { return }
+                if n < min_n { min_n = n }
+                if n > max_n { max_n = n }
+                let _ = seen.insert(n)
+                count += 1
+            }
+        }
+    }
+    if count < 2 || min_n != 0 || seen.len() != max_n + 1 { return }
+    for i in 0..files.len() {
+        let low = std.text.ascii_lower_str(base_name(files[i].name))
+        if files[i].detection.layer_type == .Copper && files[i].detection.source == .Filename {
+            if parse_numbered_grb(low) is .Some(n) {
+                if n == 0 {
+                    files[i].detection.side = .Bottom
+                } else if n == 1 {
+                    files[i].detection.side = .Top
+                } else {
+                    files[i].detection.side = .Inner
+                }
+            }
+        }
+    }
+}
+
+pub fn classify_files(move entries: Vec<ArchiveEntry>) -> ClassifiedArchive {
+    let files: Vec<ClassifiedFile> = []
+    let ignored: Vec<str> = []
+    let used_names = Set.new<str>()
+    for e in move entries {
+        let b = base_name(e.path)
+        let det = detect_file(b, e.text)
+        if det.cls == .Other {
+            ignored.push(move b)
+            continue
+        }
+        let name = if used_names.contains(b) { e.path } else { b }
+        let _ = used_names.insert(name.clone())
+        files.push(ClassifiedFile { name: move name, text: move e.text, detection: det })
+    }
+    fix_allegro_sides(mut files)
+    fix_numbered_sides(mut files)
+    ClassifiedArchive { files: move files, ignored: move ignored }
+}

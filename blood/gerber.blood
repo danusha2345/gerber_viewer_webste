@@ -1,0 +1,420 @@
+namespace gerber_blood
+
+priv fn g_pow10(exp: u64) -> f64 {
+    let r: f64 = 1.0
+    for _ in 0..exp { r = r * 10.0 }
+    r
+}
+
+priv fn g_is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+priv fn g_abs(x: f64) -> f64 { if x < 0.0 { -x } else { x } }
+
+priv fn parse_gerber_coord(raw: str, int_digits: u64, dec_digits: u64, suppress_leading: bool) -> Option<f64> {
+    if raw.is_empty() { return .None }
+    let neg = false
+    let start: u64 = 0
+    if raw.byte(0) == '-' {
+        neg = true
+        start = 1
+    } else if raw.byte(0) == '+' {
+        start = 1
+    }
+    let digits = raw[start..raw.len()]
+    if digits.is_empty() { return .None }
+    let n = (try std.num.parse_u64(digits)).ok() ?? return .None
+    let total = int_digits + dec_digits
+    let val_f = if suppress_leading {
+        n.to_f64() / g_pow10(dec_digits)
+    } else {
+        let padded = if digits.len() < total {
+            n.to_f64() * g_pow10(total - digits.len())
+        } else {
+            n.to_f64()
+        }
+        padded / g_pow10(dec_digits)
+    }
+    .Some(if neg { -val_f } else { val_f })
+}
+
+priv fn parse_aperture_def(param: str, scale: f64) -> Option<Aperture> {
+    // param starts with "ADD" e.g. "ADD10C,0.254" or "ADD11R,1.2X0.8" or "ADD12O,1.5X0.9"
+    if param.len() < 5 || !param.starts_with("ADD") { return .None }
+    let i: u64 = 3
+    while i < param.len() && g_is_digit(param.byte(i)) { i += 1 }
+    if i == 3 || i >= param.len() { return .None }
+    let code = (try std.num.parse_u64(param[3..i])).ok() ?? return .None
+    let rest = param[i..param.len()]
+    let comma = rest.find(",") ?? return .Some(Aperture { code, kind: .Circle, w: 0.2, h: 0.2 })
+    let kind_str = rest[0..comma].trim()
+    let args_str = rest[(comma + 1)..rest.len()].trim()
+    let parts = args_str.split("X")
+    let p0 = if parts.len() > 0 { (try std.num.parse_f64(parts[0].trim())).ok() ?? 0.2 } else { 0.2 }
+    let p1 = if parts.len() > 1 { (try std.num.parse_f64(parts[1].trim())).ok() ?? p0 } else { p0 }
+    let w = g_abs(p0) * scale
+    let h = g_abs(p1) * scale
+    match kind_str {
+        "C" => .Some(Aperture { code, kind: .Circle, w, h: w }),
+        "R" => .Some(Aperture { code, kind: .Rect, w, h }),
+        "O" => .Some(Aperture { code, kind: .Oval, w, h }),
+        "P" => .Some(Aperture { code, kind: .Polygon, w, h: w }),
+        _ => .Some(Aperture { code, kind: .Circle, w: if w > 0.0 { w } else { 0.2 }, h: if w > 0.0 { w } else { 0.2 } }),
+    }
+}
+
+priv fn add_arc_segments(
+    x1: f64,
+    y1: f64,
+    x2: f64,
+    y2: f64,
+    off_i: f64,
+    off_j: f64,
+    cw: bool,
+    multi_quad: bool,
+    width: f64,
+    dark: bool,
+    in_region: bool,
+    mut region_pts: Vec<Pt>,
+    mut ops: Vec<DrawOp>,
+    mut bbox: BBox
+) {
+    let cx = x1 + off_i
+    let cy = y1 + off_j
+    let r = std.f64.hypot(x1 - cx, y1 - cy)
+    if r < 0.000001 {
+        if in_region {
+            region_pts.push(Pt { x: x2, y: y2 })
+        } else {
+            ops.push(.Line { x1, y1, x2, y2, width, dark })
+        }
+        let hw = width / 2.0
+        bbox.include_rect(x1 - hw, y1 - hw, x1 + hw, y1 + hw)
+        bbox.include_rect(x2 - hw, y2 - hw, x2 + hw, y2 + hw)
+        return
+    }
+
+    let a1 = std.f64.atan2(y1 - cy, x1 - cx)
+    let a2 = std.f64.atan2(y2 - cy, x2 - cx)
+    let sweep = if cw {
+        let d = a1 - a2
+        if d < 0.0 { d = d + std.f64.TAU }
+        if d < 0.000001 {
+            if multi_quad { std.f64.TAU } else { 0.0 }
+        } else {
+            d
+        }
+    } else {
+        let d = a2 - a1
+        if d < 0.0 { d = d + std.f64.TAU }
+        if d < 0.000001 {
+            if multi_quad { std.f64.TAU } else { 0.0 }
+        } else {
+            d
+        }
+    }
+
+    let steps_f = sweep / 0.26
+    let steps = steps_f.to_u64()
+    if steps < 4 { steps = 4 }
+    if steps > 64 { steps = 64 }
+
+    let prev_x = x1
+    let prev_y = y1
+    let hw = if in_region { 0.0 } else { width / 2.0 }
+    bbox.include_rect(prev_x - hw, prev_y - hw, prev_x + hw, prev_y + hw)
+
+    for s in 1..=steps {
+        let t = s.to_f64() / steps.to_f64()
+        let ang = if cw { a1 - sweep * t } else { a1 + sweep * t }
+        let nx = if s == steps { x2 } else { cx + r * std.f64.cos(ang) }
+        let ny = if s == steps { y2 } else { cy + r * std.f64.sin(ang) }
+        bbox.include_rect(nx - hw, ny - hw, nx + hw, ny + hw)
+        if in_region {
+            region_pts.push(Pt { x: nx, y: ny })
+        } else {
+            ops.push(.Line { x1: prev_x, y1: prev_y, x2: nx, y2: ny, width, dark })
+        }
+        prev_x = nx
+        prev_y = ny
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct ParseOptions {
+    pub record_ops: bool = false,
+    pub centerline_bbox: bool = false,
+}
+
+/// Parse RS-274X Gerber file into normalized mm coordinates, BBox, and drawing ops.
+pub fn parse_gerber(content: str, opts: ParseOptions) -> ParsedGerber {
+    let record_ops = opts.record_ops
+    let centerline_bbox = opts.centerline_bbox
+    let x_int: u64 = 2
+    let x_dec: u64 = 4
+    let y_int: u64 = 2
+    let y_dec: u64 = 4
+    let suppress_leading = true
+    let incremental = false
+    let units_in = false
+    let scale: f64 = 1.0
+
+    let apertures = Map.new<u64, Aperture>()
+    let cur_ap = Aperture { code: 10, kind: .Circle, w: 0.2, h: 0.2 }
+    let dark = true
+    // interp: 1 = linear (G01), 2 = CW arc (G02), 3 = CCW arc (G03)
+    let interp: u64 = 1
+    let multi_quad = false
+    let in_region = false
+    let region_pts: Vec<Pt> = []
+    let cur_x: f64 = 0.0
+    let cur_y: f64 = 0.0
+    let modal_d: u64 = 2
+
+    let bbox = BBox.empty()
+    let ops: Vec<DrawOp> = []
+
+    let i: u64 = 0
+    let n = content.len()
+
+    while i < n {
+        let b = content.byte(i)
+        if b == ' ' || b == '\t' || b == '\r' || b == '\n' {
+            i += 1
+            continue
+        }
+
+        // Extended parameter block: %...%
+        if b == '%' {
+            i += 1
+            let start = i
+            while i < n && content.byte(i) != '%' { i += 1 }
+            let block = content[start..i].clone()
+            if i < n { i += 1 }
+
+            // Split by '*' inside parameter block
+            for raw_cmd in block.split("*") {
+                let cmd = raw_cmd.trim()
+                if cmd.is_empty() { continue }
+                if cmd.starts_with("FS") && cmd.len() >= 10 {
+                    // e.g. FSLAX36Y36 or FSTAX24Y24
+                    if cmd.byte(2) == 'L' { suppress_leading = true }
+                    if cmd.byte(2) == 'T' { suppress_leading = false }
+                    if cmd.byte(3) == 'I' { incremental = true } else { incremental = false }
+                    if (try cmd.find("X")).ok() is .Some(xi) {
+                        if xi + 2 < cmd.len() && g_is_digit(cmd.byte(xi + 1)) && g_is_digit(cmd.byte(xi + 2)) {
+                            x_int = (cmd.byte(xi + 1) - '0').to_u64()
+                            x_dec = (cmd.byte(xi + 2) - '0').to_u64()
+                        }
+                    }
+                    if (try cmd.find("Y")).ok() is .Some(yi) {
+                        if yi + 2 < cmd.len() && g_is_digit(cmd.byte(yi + 1)) && g_is_digit(cmd.byte(yi + 2)) {
+                            y_int = (cmd.byte(yi + 1) - '0').to_u64()
+                            y_dec = (cmd.byte(yi + 2) - '0').to_u64()
+                        }
+                    }
+                } else if cmd == "MOMM" {
+                    units_in = false
+                    scale = 1.0
+                } else if cmd == "MOIN" {
+                    units_in = true
+                    scale = 25.4
+                } else if cmd == "LPD" {
+                    dark = true
+                } else if cmd == "LPC" {
+                    dark = false
+                } else if cmd.starts_with("ADD") {
+                    if parse_aperture_def(cmd, scale) is .Some(ap) {
+                        apertures.insert(ap.code, ap)
+                    }
+                }
+            }
+            continue
+        }
+
+        // Regular command ending with '*'
+        let start = i
+        while i < n && content.byte(i) != '*' && content.byte(i) != '%' { i += 1 }
+        let cmd = content[start..i].trim()
+        if i < n && content.byte(i) == '*' { i += 1 }
+        if cmd.is_empty() { continue }
+        if cmd.starts_with("G04") || cmd.starts_with("G4") { continue }
+        if cmd == "M02" || cmd == "M00" || cmd == "M2" { break }
+
+        // Parse letter-number tokens in command
+        let has_x = false
+        let has_y = false
+        let new_x = cur_x
+        let new_y = cur_y
+        let off_i: f64 = 0.0
+        let off_j: f64 = 0.0
+        let d_code: Option<u64> = .None
+
+        let j: u64 = 0
+        while j < cmd.len() {
+            let ch = cmd.byte(j)
+            if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' {
+                j += 1
+                continue
+            }
+            j += 1
+            let vstart = j
+            if j < cmd.len() && (cmd.byte(j) == '-' || cmd.byte(j) == '+') { j += 1 }
+            while j < cmd.len() && g_is_digit(cmd.byte(j)) { j += 1 }
+            let tok = cmd[vstart..j]
+
+            if ch == 'G' {
+                if (try std.num.parse_u64(tok)).ok() is .Some(g) {
+                    if g == 1 { interp = 1 }
+                    else if g == 2 { interp = 2 }
+                    else if g == 3 { interp = 3 }
+                    else if g == 36 {
+                        in_region = true
+                        region_pts.clear()
+                    } else if g == 37 {
+                        if region_pts.len() >= 3 && record_ops {
+                            let pts_copy: Vec<Pt> = []
+                            for p in region_pts { pts_copy.push(p) }
+                            ops.push(.Region { pts: move pts_copy, dark })
+                        }
+                        in_region = false
+                        region_pts.clear()
+                    } else if g == 70 {
+                        units_in = true
+                        scale = 25.4
+                    } else if g == 71 {
+                        units_in = false
+                        scale = 1.0
+                    } else if g == 74 {
+                        multi_quad = false
+                    } else if g == 75 {
+                        multi_quad = true
+                    } else if g == 90 {
+                        incremental = false
+                    } else if g == 91 {
+                        incremental = true
+                    }
+                }
+            } else if ch == 'D' {
+                if (try std.num.parse_u64(tok)).ok() is .Some(d) {
+                    if d >= 10 {
+                        if apertures.lookup(d) is .Some(ap) {
+                            cur_ap = ap
+                        } else {
+                            cur_ap = Aperture { code: d, kind: .Circle, w: 0.2, h: 0.2 }
+                        }
+                    } else {
+                        d_code = .Some(d)
+                        modal_d = d
+                    }
+                }
+            } else if ch == 'X' {
+                if parse_gerber_coord(tok, x_int, x_dec, suppress_leading) is .Some(v) {
+                    new_x = if incremental { cur_x + v * scale } else { v * scale }
+                    has_x = true
+                }
+            } else if ch == 'Y' {
+                if parse_gerber_coord(tok, y_int, y_dec, suppress_leading) is .Some(v) {
+                    new_y = if incremental { cur_y + v * scale } else { v * scale }
+                    has_y = true
+                }
+            } else if ch == 'I' {
+                if parse_gerber_coord(tok, x_int, x_dec, suppress_leading) is .Some(v) {
+                    off_i = v * scale
+                }
+            } else if ch == 'J' {
+                if parse_gerber_coord(tok, y_int, y_dec, suppress_leading) is .Some(v) {
+                    off_j = v * scale
+                }
+            }
+        }
+
+        let eff_d = if d_code is .Some(d) {
+            d
+        } else if has_x || has_y {
+            modal_d
+        } else {
+            0
+        }
+
+        if eff_d == 1 {
+            // Draw (interpolate)
+            if in_region {
+                if region_pts.is_empty() {
+                    region_pts.push(Pt { x: cur_x, y: cur_y })
+                    bbox.include_point(cur_x, cur_y)
+                }
+                if interp == 1 {
+                    region_pts.push(Pt { x: new_x, y: new_y })
+                    bbox.include_point(new_x, new_y)
+                } else {
+                    add_arc_segments(
+                        cur_x, cur_y, new_x, new_y, off_i, off_j,
+                        interp == 2, multi_quad, 0.0, dark, true,
+                        mut region_pts, mut ops, mut bbox
+                    )
+                }
+            } else {
+                let w = cur_ap.w
+                if interp == 1 {
+                    let hw = if centerline_bbox { 0.0 } else { w / 2.0 }
+                    bbox.include_rect(cur_x - hw, cur_y - hw, cur_x + hw, cur_y + hw)
+                    bbox.include_rect(new_x - hw, new_y - hw, new_x + hw, new_y + hw)
+                    if record_ops {
+                        ops.push(.Line { x1: cur_x, y1: cur_y, x2: new_x, y2: new_y, width: w, dark })
+                    }
+                } else {
+                    let arc_w = if centerline_bbox { 0.0 } else { w }
+                    let dummy_pts: Vec<Pt> = []
+                    if record_ops {
+                        add_arc_segments(
+                            cur_x, cur_y, new_x, new_y, off_i, off_j,
+                            interp == 2, multi_quad, arc_w, dark, false,
+                            mut dummy_pts, mut ops, mut bbox
+                        )
+                    } else {
+                        let dummy_ops: Vec<DrawOp> = []
+                        add_arc_segments(
+                            cur_x, cur_y, new_x, new_y, off_i, off_j,
+                            interp == 2, multi_quad, arc_w, dark, false,
+                            mut dummy_pts, mut dummy_ops, mut bbox
+                        )
+                    }
+                }
+            }
+            cur_x = new_x
+            cur_y = new_y
+        } else if eff_d == 2 {
+            // Move
+            if in_region && region_pts.len() >= 3 && record_ops {
+                let pts_copy: Vec<Pt> = []
+                for p in region_pts { pts_copy.push(p) }
+                ops.push(.Region { pts: move pts_copy, dark })
+                region_pts.clear()
+            } else if in_region {
+                region_pts.clear()
+            }
+            cur_x = new_x
+            cur_y = new_y
+            if in_region {
+                region_pts.push(Pt { x: cur_x, y: cur_y })
+                bbox.include_point(cur_x, cur_y)
+            }
+        } else if eff_d == 3 {
+            // Flash aperture
+            cur_x = new_x
+            cur_y = new_y
+            let hw = cur_ap.w / 2.0
+            let hh = cur_ap.h / 2.0
+            bbox.include_rect(cur_x - hw, cur_y - hh, cur_x + hw, cur_y + hh)
+            if record_ops {
+                match cur_ap.kind {
+                    .Circle | .Polygon => ops.push(.FlashCircle { x: cur_x, y: cur_y, d: cur_ap.w, dark }),
+                    .Rect => ops.push(.FlashRect { x: cur_x, y: cur_y, w: cur_ap.w, h: cur_ap.h, dark }),
+                    .Oval => ops.push(.FlashOval { x: cur_x, y: cur_y, w: cur_ap.w, h: cur_ap.h, dark }),
+                }
+            }
+        }
+    }
+
+    ParsedGerber { bbox, ops: move ops, units_in }
+}
